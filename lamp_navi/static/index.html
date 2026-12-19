@@ -36,6 +36,8 @@
   .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   .empty { color: var(--sub); }
+  .tables { display:flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; color: var(--sub); font-size: 14px; }
+  .tables label { cursor: pointer; } .tables label.on { color: var(--text); }
   .notice { border-color: #5a4a2a; color: var(--sub); font-size: 13px; }
   .notice b { color: var(--warn); }
   /* OBS 用の小さい表示 */
@@ -55,7 +57,7 @@
 
   <section class="card full notice" id="delta-notice" hidden></section>
 
-  <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="profile"></div></section>
+  <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="tables" class="tables"></div><div id="profile"></div></section>
 </main>
 <script>
 const compact = new URLSearchParams(location.search).has("compact");
@@ -115,11 +117,34 @@ function renderMenu(st) {
   box.replaceChildren(t);
 }
 
+let tablesBusy = false;
+function renderTables(st) {
+  if (tablesBusy) return;  // 送信中は表示を戻さない
+  const box = document.getElementById("tables");
+  box.replaceChildren(el("span", {}, "対象の表:"));
+  for (const t of st.tables) {
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = t.active;
+    cb.addEventListener("change", setTables);
+    cb.dataset.id = t.id;
+    box.append(el("label", { class: t.active ? "on" : "" }, cb, ` ${t.name}（${t.label}）`));
+  }
+}
+async function setTables() {
+  const tables = [...document.querySelectorAll("#tables input:checked")].map(cb => cb.dataset.id);
+  tablesBusy = true;
+  try {
+    await fetch("/api/tables", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tables }) });
+  } finally { tablesBusy = false; }
+  refresh();
+}
+
 function renderProfile(st) {
   const box = document.getElementById("profile");
   box.replaceChildren();
+  if (!st.profiles.length) box.append(el("div", { class: "empty" }, "対象の表を 1 つ以上選んでください"));
   for (const p of st.profiles) {
-    const name = { official: "発狂BMS", satellite: "Satellite" }[p.table] || p.table;
+    const name = p.name || p.table;
     const f = p.frontier;
     const chips = el("div", { class: "chips" });
     for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
@@ -157,7 +182,7 @@ async function refresh() {
     const st = await (await fetch("/api/state")).json();
     weakTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.weak)]));
     strongTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.strong)]));
-    renderFeedback(st); renderMenu(st); if (!compact) { renderProfile(st); renderDelta(st); }
+    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); renderDelta(st); }
   } catch (e) { /* サーバー停止中 */ }
 }
 async function post(path) { await fetch(path, { method: "POST" }); refresh(); }

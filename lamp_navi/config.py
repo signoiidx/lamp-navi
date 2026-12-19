@@ -9,7 +9,7 @@ DEFAULTS = {
     "beatoraja_dir": "C:/beatoraja",
     "player": "player1",
     "bmsir_player_id": 0,
-    "tables": ["official", "satellite"],
+    "tables": ["official", "satellite", "stella", "overjoy"],
     "port": 8765,
     "poll_seconds": 3,
     "menu_size": 8,
@@ -24,6 +24,15 @@ TABLE_LABELS = {
     "stella": "st",
     "genocide_normal": "☆",
     "overjoy": "★★",
+}
+
+# 画面に出す表の名前（キーは BMS-IR の表の ID）
+TABLE_NAMES = {
+    "official": "発狂BMS",
+    "satellite": "Satellite",
+    "stella": "Stella",
+    "genocide_normal": "通常難易度",
+    "overjoy": "Overjoy",
 }
 
 
