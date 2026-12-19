@@ -5,7 +5,7 @@ from pathlib import Path
 
 from lamp_navi import localdb
 
-SCORE_COLS = ("sha256", "mode", "clear", "epg", "lpg", "egr", "lgr", "minbp", "playcount", "clearcount", "date")
+SCORE_COLS = ("sha256", "mode", "clear", "epg", "lpg", "egr", "lgr", "minbp", "playcount", "date")
 
 
 class LocalDbTest(unittest.TestCase):
@@ -27,24 +27,23 @@ class LocalDbTest(unittest.TestCase):
 
     def test_load_scores_merges_modes(self):
         db = self.make_score([
-            ("a", 0, 4, 100, 100, 50, 50, 30, 10, 2, 1000),
-            ("a", 1, 1, 10, 10, 5, 5, 300, 5, 0, 2000),
-            ("b", 0, 1, 1, 1, 1, 1, 500, 3, 0, 500),
+            ("a", 0, 4, 100, 100, 50, 50, 30, 10, 1000),
+            ("a", 1, 1, 10, 10, 5, 5, 300, 5, 2000),
+            ("b", 0, 1, 1, 1, 1, 1, 500, 3, 500),
         ])
         s = localdb.load_scores(db)
         self.assertEqual(s["a"]["clear"], 4)
         self.assertEqual(s["a"]["ex"], 500)
         self.assertEqual(s["a"]["minbp"], 30)
         self.assertEqual(s["a"]["playcount"], 15)
-        self.assertEqual(s["a"]["clearcount"], 2)
         self.assertEqual(s["a"]["date"], 2000)
         self.assertEqual(s["b"]["playcount"], 3)
 
     def test_load_scores_since_reads_all_modes_of_changed_charts(self):
         db = self.make_score([
-            ("a", 0, 4, 0, 0, 0, 0, 30, 10, 2, 1000),
-            ("a", 1, 1, 0, 0, 0, 0, 300, 5, 0, 2000),
-            ("b", 0, 1, 0, 0, 0, 0, 500, 3, 0, 500),
+            ("a", 0, 4, 0, 0, 0, 0, 30, 10, 1000),
+            ("a", 1, 1, 0, 0, 0, 0, 300, 5, 2000),
+            ("b", 0, 1, 0, 0, 0, 0, 500, 3, 500),
         ])
         s = localdb.load_scores(db, since=1500)
         self.assertEqual(set(s), {"a"})

@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 
 from . import bmsir, delta, localdb
-from .analysis import STUCK_FAILS, Chart, Profile, build_menu, lamp_name, suggest_next
+from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
 from .history import LampHistory
 from .config import TABLE_LABELS, TABLE_NAMES
 
@@ -100,7 +100,6 @@ class Navigator:
         if not s:
             return
         c.local_lamp, c.ex, c.minbp, c.playcount, c.date = s["clear"], s["ex"], s["minbp"], s["playcount"], s["date"]
-        c.clearcount = s.get("clearcount")
 
     # ---- 監視 ----
     def poll(self):
@@ -194,8 +193,6 @@ class Navigator:
             comment = "更新なし。別の譜面に切り替えて、あとでまた戻ってきましょう。"
         else:
             comment = "同じくらいのレベルの別譜面で気分を変えるのもあり。"
-        if not lamp_up and c.lamp < 4 and c.fails >= STUCK_FAILS:
-            comment += f"（これまで {c.fails} 回クリアできていない譜面です。今日はほかの譜面に時間を使うのもあり）"
         exclude = {m["md5"] for m in self.menu if m.get("done")}
         if item and item.get("done"):
             self.next_up = self._next_from_menu(c)

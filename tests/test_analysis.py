@@ -1,7 +1,6 @@
 import unittest
 
-from lamp_navi.analysis import (BP_BONUS, NO_BP, STUCK_FAILS, STUCK_PENALTY, Profile, _adjust, build_menu,
-                                candidates, type_label)
+from lamp_navi.analysis import BP_BONUS, NO_BP, Profile, _adjust, build_menu, candidates, type_label
 
 from .helpers import chart, ladder
 
@@ -10,10 +9,6 @@ class ChartTest(unittest.TestCase):
     def test_lamp_is_max_of_ir_and_local(self):
         c = chart(lamp=0, ir=4, local=1)
         self.assertEqual(c.lamp, 4)
-
-    def test_fails(self):
-        self.assertEqual(chart(playcount=12, clearcount=3).fails, 9)
-        self.assertEqual(chart().fails, 0)
 
     def test_bp_rate(self):
         self.assertAlmostEqual(chart(notes=2000, minbp=100).bp_rate, 0.05)
@@ -83,17 +78,9 @@ class BpRankTest(unittest.TestCase):
 
 
 class AdjustTest(unittest.TestCase):
-    def test_stuck_penalty(self):
+    def test_no_bp_no_adjust(self):
         p = Profile("official", ladder())
-        c = chart(level=4, lamp=1, playcount=STUCK_FAILS, clearcount=0)
-        adj, why = _adjust(p, c)
-        self.assertEqual(adj, -STUCK_PENALTY)
-        self.assertIn(f"{STUCK_FAILS} 回クリアならず", why)
-
-    def test_not_stuck_below_threshold_or_cleared(self):
-        p = Profile("official", ladder())
-        self.assertEqual(_adjust(p, chart(level=4, lamp=1, playcount=STUCK_FAILS - 1, clearcount=0))[0], 0)
-        self.assertEqual(_adjust(p, chart(level=4, lamp=4, playcount=30, clearcount=1))[0], 0)
+        self.assertEqual(_adjust(p, chart(level=4, lamp=1)), (0.0, ""))
 
     def test_bp_bonus(self):
         cs = ladder()
@@ -107,13 +94,12 @@ class AdjustTest(unittest.TestCase):
 
 
 class CandidatesTest(unittest.TestCase):
-    def test_stuck_chart_ranks_after_fresh_one(self):
+    def test_lower_bp_ranks_first(self):
         cs = ladder()
-        stuck = chart(level=4, lamp=1, notes=2000, playcount=20, clearcount=0)
-        fresh = chart(level=4, lamp=1, notes=2000, playcount=2, clearcount=0)
-        p = Profile("official", cs + [stuck, fresh])
+        group = [chart(level=3, lamp=1, notes=2000, minbp=bp) for bp in (100, 200, 300, 400)]
+        p = Profile("official", cs + group)
         score = {x[0].md5: x[3] for x in candidates(p)}
-        self.assertLess(score[stuck.md5], score[fresh.md5])
+        self.assertGreater(score[group[0].md5], score[group[-1].md5])
 
     def test_categories(self):
         cs = ladder()

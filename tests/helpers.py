@@ -7,14 +7,14 @@ _ids = count()
 
 
 def chart(table="official", level=1, lamp=0, notes=2000, bpm=150, local=None, minbp=None,
-          playcount=None, clearcount=None, owned=True, ir=None):
+          playcount=None, owned=True, ir=None):
     """lamp は ir_lamp と local_lamp の両方に入れる（local / ir で個別に指定もできる）。"""
     n = next(_ids)
     c = Chart(table, f"md5_{n:05d}", str(level), lamp if ir is None else ir)
     c.title = f"song{n}"
     c.notes, c.min_bpm, c.max_bpm = notes, bpm, bpm
     c.local_lamp = lamp if local is None else local
-    c.minbp, c.playcount, c.clearcount = minbp, playcount, clearcount
+    c.minbp, c.playcount = minbp, playcount
     if owned:
         c.sha256 = f"sha_{n:05d}"
     return c

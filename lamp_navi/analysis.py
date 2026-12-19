@@ -14,8 +14,6 @@ SLIGHT_GAP = 0.08     # 画面で「やや苦手／やや得意」と出す差�
 TYPE_MIN_CHARTS = 6   # 苦手／得意を判定する区分の最低譜面数
 DELTA_HIGH = 0.75     # 同じレベルの中でこの割合より上の値を「その傾向が強い」とする
 DELTA_MIN_CHARTS = 8  # 同じレベルで傾向値のある譜面がこれより少なければ判定しない
-STUCK_FAILS = 10      # クリアできなかったプレーがこの回数以上の未クリア譜面は、何度やっても取れない譜面として後回し
-STUCK_PENALTY = 15    # その譜面の点数から引く値
 BP_BONUS = 10         # 同じレベル・同じランプで BP が一番少ない譜面に足す値（一番多い譜面からは引く）
 BP_GOOD = 0.25        # BP の少ないほうからこの割合までを「惜しい」として理由に出す
 BP_MIN_CHARTS = 4     # 同じレベル・同じランプで BP のある譜面がこれより少なければ比べない
@@ -57,24 +55,19 @@ def _lv(level):
 
 class Chart:
     __slots__ = ("md5", "sha256", "table", "level", "lv", "title", "subtitle", "notes", "min_bpm", "max_bpm",
-                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "clearcount", "date", "delta", "delta_tags")
+                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "date", "delta", "delta_tags")
 
     def __init__(self, table, md5, level, ir_lamp):
         self.table, self.md5, self.level, self.ir_lamp = table, md5, level, ir_lamp
         self.lv = _lv(level)
         self.sha256 = self.title = self.subtitle = self.notes = self.min_bpm = self.max_bpm = None
-        self.local_lamp = self.ex = self.minbp = self.playcount = self.clearcount = self.date = None
+        self.local_lamp = self.ex = self.minbp = self.playcount = self.date = None
         self.delta = None       # Delta System の傾向値 {指標: 値}（CSV がなければ None）
         self.delta_tags = ()    # 同じ表・同じレベルの中で強い傾向（例: "SCRATCH高"）。Profile が付ける
 
     @property
     def lamp(self):
         return max(self.ir_lamp or 0, self.local_lamp or 0)
-
-    @property
-    def fails(self):
-        """クリアできなかったプレーの回数（score.db の playcount - clearcount、mode 違いの合計）。"""
-        return max(0, (self.playcount or 0) - (self.clearcount or 0))
 
     @property
     def bp_rate(self):
@@ -136,7 +129,7 @@ class Chart:
             "md5": self.md5, "table": self.table, "label": self.label, "name": self.name,
             "notes": self.notes, "bpm": self.bpm_text, "soflan": self.soflan, "owned": self.owned,
             "lamp": lamp_name(self.lamp), "lamp_value": self.lamp,
-            "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount, "fails": self.fails,
+            "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount,
             "delta": self.delta, "delta_tags": list(self.delta_tags), "tags": self.tags,
         }
 
@@ -297,8 +290,7 @@ LAMP_BONUS = {3: 30, 2: 25, 1: 15, 0: 10}  # NO PLAY も未クリアの譜面に
 def _adjust(profile, c):
     """初見以外の枠の点数の足し引きと、理由に足す言葉。
 
-    - 同じレベル・同じランプの中で BP が少ない譜面（あと少しで取れそうな譜面）を先に
-    - クリアできなかったプレーが STUCK_FAILS 回以上の未クリア譜面（何度やっても取れない譜面）を後に
+    同じレベル・同じランプの中で BP が少ない譜面（あと少しで取れそうな譜面）を先に、多い譜面を後にする。
     """
     adj, notes = 0.0, []
     pct = profile.bp_pct(c)
@@ -306,9 +298,6 @@ def _adjust(profile, c):
         adj += BP_BONUS * (1 - 2 * pct)
         if pct <= BP_GOOD:
             notes.append(f"惜しい: BP {c.minbp}")
-    if c.lamp < 4 and c.fails >= STUCK_FAILS:
-        adj -= STUCK_PENALTY
-        notes.append(f"これまで {c.fails} 回クリアならず、後回し")
     return adj, "".join(f"（{n}）" for n in notes)
 
 

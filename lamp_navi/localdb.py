@@ -52,7 +52,7 @@ def load_scores(score_db, since=None):
         con = _connect(score_db)
         con.row_factory = sqlite3.Row
         try:
-            q = "select sha256, mode, clear, epg, lpg, egr, lgr, minbp, playcount, clearcount, date from score"
+            q = "select sha256, mode, clear, epg, lpg, egr, lgr, minbp, playcount, date from score"
             args = ()
             if since is not None:
                 q += " where sha256 in (select sha256 from score where date > ?)"
@@ -63,7 +63,7 @@ def load_scores(score_db, since=None):
         best = {}
         for r in rows:
             cur = {"clear": r["clear"], "ex": ex_score(r), "minbp": r["minbp"],
-                   "playcount": r["playcount"] or 0, "clearcount": r["clearcount"] or 0, "date": r["date"]}
+                   "playcount": r["playcount"] or 0, "date": r["date"]}
             old = best.get(r["sha256"])
             if old is None:
                 best[r["sha256"]] = cur
@@ -72,7 +72,6 @@ def load_scores(score_db, since=None):
                 old, cur = cur, old
                 best[r["sha256"]] = old
             old["playcount"] += cur["playcount"]
-            old["clearcount"] += cur["clearcount"]
             old["date"] = max(old["date"], cur["date"])
         return best
     return _retry(run)
