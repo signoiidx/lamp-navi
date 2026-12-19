@@ -54,7 +54,7 @@ class Navigator:
             self.charts, self.by_sha, self.snapshot = charts, by_sha, scores
             self.last_date = max((s["date"] for s in scores.values()), default=0)
             self.profiles = [Profile(t, [c for c in charts if c.table == t]) for t in cfg["tables"]]
-            self.menu = build_menu(self.profiles, cfg["menu_size"])
+            self.menu = build_menu(self.profiles, cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
             self.loaded_at = time.time()
         try:
             self.score_mtime = os.path.getmtime(cfg["score_db"])
@@ -177,4 +177,4 @@ class Navigator:
     def rebuild_menu(self):
         with self.lock:
             done = {m["md5"] for m in self.menu if m.get("done")}
-            self.menu = build_menu(self.profiles, self.cfg["menu_size"], exclude=done)
+            self.menu = build_menu(self.profiles, self.cfg["menu_size"], exclude=done, noplay_slots=self.cfg["noplay_slots"])

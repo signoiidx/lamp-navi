@@ -13,6 +13,7 @@ DEFAULTS = {
     "port": 8765,
     "poll_seconds": 3,
     "menu_size": 8,
+    "noplay_slots": 2,
     "table_refresh_hours": 6,
 }
 

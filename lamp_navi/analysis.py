@@ -188,7 +188,15 @@ def candidates(profile):
         notes_pen = ((c.notes or med) - med) / 50.0
         weak = profile.is_weak(c)
         tags = [t for t in (c.note_bin, c.bpm_bin) if t in profile.weak]
-        if fe is not None and c.lamp < 4 and fe - 3 <= c.lv <= fe - 1:
+        if fe is not None and c.lamp == 0:
+            if fe - 2 <= c.lv <= fe + 3:
+                # 未プレイ：境目に近いほど、ノーツが少ないほど、得意タイプほど先に
+                s = 40 - 6 * abs(c.lv - fe) - notes_pen + (8 if profile.is_strong(c) else 0) - (8 if weak else 0)
+                where = "地力の範囲" if c.lv < fe else ("境目のレベル" if c.lv == fe else "少し上のレベル")
+                why = f"未プレイ。{where}の初見" + ("（得意タイプ）" if profile.is_strong(c) else "") + \
+                      (f"（苦手: {'・'.join(tags)}）" if tags else "")
+                out.append((c, 4, "初見", s, why))
+        elif fe is not None and c.lamp < 4 and fe - 3 <= c.lv <= fe - 1:
             s = 50 + LAMP_BONUS.get(c.lamp, 0) + 5 * (c.lv - fe) - notes_pen
             cat = "苦手克服" if weak else "地力"
             why = f"{lamp_name(c.lamp)} → EASY。地力の範囲内" + (f"（苦手: {'・'.join(tags)}）" if tags else "")
@@ -208,10 +216,10 @@ def candidates(profile):
     return out
 
 
-MENU_PLAN = [("ウォームアップ", 1), ("ゲージ上げ", 1), ("地力", 3), ("苦手克服", 2), ("挑戦", 1)]
+MENU_PLAN = [("ウォームアップ", 1), ("ゲージ上げ", 1), ("地力", 3), ("苦手克服", 2), ("挑戦", 1), ("初見", 2)]
 
 
-def build_menu(profiles, size=8, exclude=()):
+def build_menu(profiles, size=8, exclude=(), noplay_slots=2):
     cands = []
     for p in profiles:
         cands += candidates(p)
@@ -233,9 +241,25 @@ def build_menu(profiles, size=8, exclude=()):
             n -= 1
         return n
 
+    # 初見枠は表ごとに1曲ずつ回して、偏らないようにする
+    noplay = by_cat.pop("初見", [])
+    per_table = {}
+    for item in noplay:
+        per_table.setdefault(item[0].table, []).append(item)
+    rr = []
+    while any(per_table.values()):
+        for t in list(per_table):
+            if per_table[t]:
+                rr.append(per_table[t].pop(0))
+    by_cat["初見"] = rr
+
+    plan = [(cat, noplay_slots if cat == "初見" else n) for cat, n in MENU_PLAN]
+    size += noplay_slots
     left = 0
-    for cat, n in MENU_PLAN:
-        left += take(cat, n)
+    for cat, n in plan:
+        if cat != "初見":
+            left += take(cat, n)
+    take("初見", noplay_slots)
     for cat in ("地力", "苦手克服", "ゲージ上げ", "ウォームアップ", "挑戦"):
         if left <= 0 or len(menu) >= size:
             break
