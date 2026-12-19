@@ -24,7 +24,7 @@ python -m lamp_navi --config path/to/config.json
 データの流れ：`bmsir.py`（表の譜面一覧と IR ランプ）→ `localdb.py`（曲情報と自己ベスト）→ `analysis.py`（分析と提案）→ `navigator.py`（状態の保持と監視）→ `server.py` + `static/index.html`（表示）。
 
 - **譜面の識別キー**：BMS-IR の表は **md5**、`score.db` は **sha256** で譜面を表す。`songdata.db`（なければ BMS-IR の `chart.json`）で md5→sha256 を引いて結びつける。sha256 が引けない譜面は「未所持」（`Chart.owned == False`）として提案から外す。同じ譜面が複数の表にあるので `Navigator.by_sha` は sha256 → `[Chart]`。
-- **Delta System の傾向値**（任意）：`delta.py` が各自で生成した CSV（`delta_csv`、既定 `data/list.csv`、gitignore 済み）を見出し名で読み、md5 で `Chart.delta` に付ける。`Profile._tag_delta` が同じ表・同じレベル内の上位 25% に `"SCRATCH高"` などのタグを付け、`Chart.tags` 経由でノーツ数・BPM の区分と同じ苦手／得意判定に入る。CSV は配布しない方針なので、ないときは `delta_status` の案内を画面とログに出して従来どおり動かす。
+- **Delta System の傾向値**（任意）：`delta.py` が各自で生成した CSV（`delta_csv`、既定 `data/list.csv`、gitignore 済み）を見出し名で読み、md5 で `Chart.delta` に付ける。`Profile._tag_delta` が同じ表・同じレベル内の上位 25% に `"SCRATCH高"` などのタグを付け、`Chart.tags` 経由でノーツ数・BPM の区分と同じ苦手／得意判定に入る。CSV は配布しない方針なので、ないときは `delta_status` の案内を画面とログに出して従来どおり動かす。画面では `Chart.to_dict()` の `delta_tags` を譜面の印として出し（`Profile.weak`／`strong` に入っている印は赤／緑）、`Profile.summary()` の `type_stats`（`kind == "傾向"`）と `overall`（判定範囲全体の EASY 以上の割合）で傾向別の割合を出す。compact 表示には出さない。
 - **ランプ**は `Chart.lamp = max(ir_lamp, local_lamp)`。値は beatoraja の clear 値（0=NO PLAY … 4=EASY, 5=NORMAL, 6=HARD …、`LAMP_NAMES` 参照）。`load_scores` は mode 違いの行を一番良いランプにまとめる。
 - **DB は読み取り専用**（`?mode=ro` の URI）で開き、beatoraja が書き込み中のときは `_retry` で再試行する。beatoraja のデータへ書き込む変更は入れないこと。
 - **分析**（`analysis.Profile`、表ごとに 1 つ）：ゲージ別の「境目」（クリア率 6 割未満の最初のレベル、プレー済み 5 譜面以上）と、ノーツ数・BPM の区分による苦手／得意判定。`candidates()` が枠ごとの候補を作り、`build_menu()` が `menu_size` 曲 + 初見枠 `noplay_slots` 曲に絞る。各枠の選び方の仕様は README の「しくみ」にあり、ロジックを変えたら README も合わせて直す。
