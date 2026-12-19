@@ -19,7 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # Python 3.9 は Ubuntu 26.04（ubuntu-latest）向けのビルドがないので 24.04 に固定
+        os: [windows-latest, ubuntu-24.04]
         python: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4
