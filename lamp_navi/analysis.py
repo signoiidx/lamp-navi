@@ -1,7 +1,7 @@
 """地力の推定、苦手タイプの判定、練習メニューと次の1曲の提案。"""
 from statistics import median
 
-from .config import TABLE_LABELS
+from .config import TABLE_LABELS, TABLE_NAMES
 from .delta import METRICS
 
 LAMP_NAMES = ["NO PLAY", "FAILED", "ASSIST", "LA", "EASY", "NORMAL", "HARD", "EX-HARD", "FC", "PERFECT", "MAX"]
@@ -196,7 +196,8 @@ class Profile:
     def summary(self):
         lab = TABLE_LABELS.get(self.table, self.table)
         fr = {GAUGE_TARGETS[g]: (f"{lab}{_fmt(v)}" if v is not None else "-") for g, v in self.frontier.items()}
-        return {"table": self.table, "frontier": fr, "weak": sorted(self.weak), "strong": sorted(self.strong),
+        return {"table": self.table, "name": TABLE_NAMES.get(self.table, self.table), "frontier": fr,
+                "weak": sorted(self.weak), "strong": sorted(self.strong),
                 "type_stats": self.type_stats, "overall": self.overall, "levels": self.levels}
 
 
