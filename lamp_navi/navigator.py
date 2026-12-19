@@ -21,6 +21,7 @@ class Navigator:
         self.profiles = []
         self.active = list(cfg["tables"])  # 提案に使う表（画面のチェックボックスで切り替える）
         self.menu = []
+        self.shown = set()        # 作り直しの前にメニューに出した譜面の md5（作り直しで別の譜面を選ぶため）
         self.events = []
         self.next_up = None
         self.session_start = time.time()
@@ -69,6 +70,7 @@ class Navigator:
             self.profiles = [Profile(t, [c for c in charts if c.table == t]) for t in cfg["tables"]]
             self.active = [t for t in cfg["tables"] if t in self.active]
             self.menu = build_menu(self._active_profiles(), cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
+            self.shown = {m["md5"] for m in self.menu}
             self.loaded_at = time.time()
             self.delta_status = delta_status
         try:
@@ -195,11 +197,25 @@ class Navigator:
                 "delta": self.delta_status,
             }
 
-    def rebuild_menu(self):
+    def rebuild_menu(self, reroll=True):
+        """達成済みを除いてメニューを作り直す。reroll なら、これまでに出した譜面より別の譜面を先に選ぶ。"""
         with self.lock:
             done = {m["md5"] for m in self.menu if m.get("done")}
-            self.menu = build_menu(self._active_profiles(), self.cfg["menu_size"], exclude=done,
-                                   noplay_slots=self.cfg["noplay_slots"])
+            if reroll:
+                self.shown |= {m["md5"] for m in self.menu}
+            else:
+                self.shown = set()
+            menu = build_menu(self._active_profiles(), self.cfg["menu_size"], exclude=done,
+                              noplay_slots=self.cfg["noplay_slots"], avoid=self.shown)
+            new = {m["md5"] for m in menu}
+            if reroll and new <= self.shown:
+                # 候補を出し切ったら履歴を空にして、最初の並びから出し直す
+                self.shown = set()
+                menu = build_menu(self._active_profiles(), self.cfg["menu_size"], exclude=done,
+                                  noplay_slots=self.cfg["noplay_slots"])
+                new = {m["md5"] for m in menu}
+            self.shown |= new
+            self.menu = menu
 
     def _active_profiles(self):
         return [p for p in self.profiles if p.table in self.active]
@@ -210,4 +226,4 @@ class Navigator:
             self.active = [t for t in self.cfg["tables"] if t in set(tables)]
             if self.next_up and self.next_up["table"] not in self.active:
                 self.next_up = None
-            self.rebuild_menu()
+            self.rebuild_menu(reroll=False)
