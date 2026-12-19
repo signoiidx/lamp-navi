@@ -1,6 +1,6 @@
 # lamp-navi
 
-beatoraja（lr2oraja 含む）でのプレーに合わせて、発狂BMS／Satellite 難易度表から練習する譜面を提案するローカルツールです。
+beatoraja（lr2oraja 含む）でのプレーに合わせて、発狂BMS／Satellite／Stella／Overjoy 難易度表から練習する譜面を提案するローカルツールです。
 
 - **プレー前**：「今日の練習メニュー」を、枠（ウォームアップ／ゲージ上げ／地力／苦手克服／挑戦／初見）ごとに 10 曲ほど出します。
 - **プレー直後**：`score.db` の更新を数秒おきに見て、ランプ・EX・BP の変化と一言コメント、次の 1 曲を出します。同じ譜面で 3 回続けて更新がなければ、同じタイプで 1 つ下のレベルをすすめます。
@@ -19,6 +19,15 @@ beatoraja（lr2oraja 含む）でのプレーに合わせて、発狂BMS／Satel
    - `beatoraja_dir`：beatoraja のフォルダ
    - `player`：`player` フォルダの中のプレイヤー名
    - `bmsir_player_id`：BMS-IR のプレイヤーページの番号（`/new/player?id=<番号>`）
+   - `tables`：使う難易度表（既定はすべて）。境目が決まらない表（プレー済みが少ない表）からは提案が出ないので、入れたままでもかまいません。
+
+     | ID | 表 | 表示 |
+     |---|---|---|
+     | `official` | 発狂BMS | ★ |
+     | `satellite` | Satellite | sl |
+     | `stella` | Stella | st |
+     | `overjoy` | Overjoy | ★★ |
+
    - `menu_size`：初見枠以外の曲数（既定 8）
    - `noplay_slots`：未プレイ譜面の初見枠の曲数（既定 2、0 で出さない）
 2. `start.bat` をダブルクリックします。ブラウザで `http://127.0.0.1:8765/` が開きます。
@@ -28,7 +37,7 @@ beatoraja（lr2oraja 含む）でのプレーに合わせて、発狂BMS／Satel
 
 ## しくみ
 
-1. BMS-IR 公開 API の `player_lamps.json` で、表の全譜面（md5・レベル・ランプ）を取得します。結果は `cache/` に 6 時間保存します。
+1. BMS-IR 公開 API の `player_lamps.json` で、`tables` の表ごとに全譜面（md5・レベル・ランプ）を取得します。結果は `cache/` に 6 時間保存します。分析と候補づくりは表ごとに別々に行います。
 2. 曲名・ノーツ数・BPM は `songdata.db` から、持っていない譜面だけ `chart.json` から読みます。
 3. ランプは BMS-IR とローカル `score.db` の良いほうを使います。DB は読み取り専用で開くので、beatoraja のデータは変更しません。
 4. 分析

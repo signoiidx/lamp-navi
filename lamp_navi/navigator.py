@@ -108,7 +108,7 @@ class Navigator:
         if not charts:
             return {"time": when, "in_table": False, "title": "表外の譜面", "result": "記録を更新しました"
                     if new["clear"] > old["clear"] or new["ex"] > old["ex"] else "プレーしました",
-                    "comment": "発狂BMS／Satellite 表にない譜面なので、提案は前のままです。", "next": self.next_up}
+                    "comment": "設定した難易度表にない譜面なので、提案は前のままです。", "next": self.next_up}
         c = max(charts, key=lambda x: x.lv or 0)
         sp = self.session_plays.setdefault(c.md5, {"plays": 0, "no_update": 0})
         sp["plays"] += 1

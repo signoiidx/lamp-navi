@@ -102,7 +102,7 @@ function renderProfile(st) {
   const box = document.getElementById("profile");
   box.replaceChildren();
   for (const p of st.profiles) {
-    const name = { official: "発狂BMS", satellite: "Satellite" }[p.table] || p.table;
+    const name = p.name || p.table;
     const f = p.frontier;
     const chips = el("div", { class: "chips" });
     for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
