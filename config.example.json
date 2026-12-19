@@ -7,5 +7,6 @@
   "poll_seconds": 3,
   "menu_size": 8,
   "noplay_slots": 2,
-  "table_refresh_hours": 6
+  "table_refresh_hours": 6,
+  "delta_csv": "data/list.csv"
 }

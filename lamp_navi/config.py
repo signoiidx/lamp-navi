@@ -15,6 +15,7 @@ DEFAULTS = {
     "menu_size": 8,
     "noplay_slots": 2,
     "table_refresh_hours": 6,
+    "delta_csv": "data/list.csv",
 }
 
 TABLE_LABELS = {
@@ -35,4 +36,6 @@ def load_config(path=None):
     base = Path(cfg["beatoraja_dir"])
     cfg["songdata_db"] = str(base / "songdata.db")
     cfg["score_db"] = str(base / "player" / cfg["player"] / "score.db")
+    delta = Path(cfg["delta_csv"])
+    cfg["delta_csv"] = str(delta if delta.is_absolute() else ROOT / delta)
     return cfg
