@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 概要
 
-beatoraja のプレーに合わせて、発狂BMS／Satellite 難易度表から練習譜面を提案するローカルツール。Python 3.9+ の標準ライブラリだけで動く（依存パッケージなし、ビルド・lint・テストの仕組みもない）。UI・ログ・コメント・コミットメッセージは日本語。
+beatoraja のプレーに合わせて、発狂BMS／Satellite／Stella／Overjoy 難易度表から練習譜面を提案するローカルツール。Python 3.9+ の標準ライブラリだけで動く（依存パッケージなし、ビルド・lint・テストの仕組みもない）。UI・ログ・コメント・コミットメッセージは日本語。
 
 ## コマンド
 
@@ -28,7 +28,7 @@ python -m lamp_navi --config path/to/config.json
 - **ランプ**は `Chart.lamp = max(ir_lamp, local_lamp)`。値は beatoraja の clear 値（0=NO PLAY … 4=EASY, 5=NORMAL, 6=HARD …、`LAMP_NAMES` 参照）。`load_scores` は mode 違いの行を一番良いランプにまとめる。
 - **DB は読み取り専用**（`?mode=ro` の URI）で開き、beatoraja が書き込み中のときは `_retry` で再試行する。beatoraja のデータへ書き込む変更は入れないこと。
 - **分析**（`analysis.Profile`、表ごとに 1 つ）：ゲージ別の「境目」（クリア率 6 割未満の最初のレベル、プレー済み 5 譜面以上）と、ノーツ数・BPM の区分による苦手／得意判定。`candidates()` が枠ごとの候補を作り、`build_menu()` が `menu_size` 曲 + 初見枠 `noplay_slots` 曲に絞る。各枠の選び方の仕様は README の「しくみ」にあり、ロジックを変えたら README も合わせて直す。
-- **監視**（`Navigator.watch_forever`、デーモンスレッド）：`score.db` の mtime が変わったら `date > last_date` の行だけ読み、`_on_play` → `_feedback` でイベント（結果・一言コメント・次の 1 曲）を作る。同じ譜面で更新なしが `SWITCH_AFTER`（1）回でメニューの次の譜面（メニュー外なら `suggest_next`）に切り替え、`DROP_AFTER`（2）回続くと `suggest_next(stuck=True)` で同じタイプの 1 つ下のレベルをすすめる。状態は `Navigator.lock`（RLock）で守る。HTTP サーバーは別スレッドなので、状態に触るときは必ずロックを取る。
+- **監視**（`Navigator.watch_forever`、デーモンスレッド）：`score.db` の mtime が変わったら `date > last_date` の行だけ読み、`_on_play` → `_feedback` でイベント（結果・一言コメント・次の 1 曲）を作る。同じ譜面で更新なしが `SWITCH_AFTER`（1）回でメニューの次の譜面（メニュー外なら `suggest_next`）に切り替え、`DROP_AFTER`（2）回続くと `suggest_next(stuck=True)` で同じタイプの 1 つ下のレベルをすすめる。ランプは全表の譜面に反映し、イベントと次の 1 曲は `Navigator.active` の表の譜面だけで作る。状態は `Navigator.lock`（RLock）で守る。HTTP サーバーは別スレッドなので、状態に触るときは必ずロックを取る。
 - **HTTP**：`GET /api/state`（フロントが 3 秒おきに取得）、`POST /api/rebuild`（達成済みを除いてメニュー再生成）、`POST /api/reload`（全データ再読み込み）、`POST /api/tables`（`{"tables": [...]}` で提案に使う表を絞り込み、メニュー再生成。`Navigator.active` に保持し、推定は全表で続ける）。`127.0.0.1` のみで待ち受ける。
 - **フロント**は単一の `static/index.html`（素の JS）。`?compact=1` で OBS 用の小さな透過表示になる（`.full` クラスの要素を隠す）。
-- 表の種類と表示ラベルは `config.TABLE_LABELS`、設定の既定値は `config.DEFAULTS`。設定項目を増やすときは `DEFAULTS`・`config.example.json`・README をそろえる。
+- 表の種類と表示ラベルは `config.TABLE_LABELS`、画面に出す表の名前は `config.TABLE_NAMES`（表を増やすときは両方と README の表にそろえる）、設定の既定値は `config.DEFAULTS`。設定項目を増やすときは `DEFAULTS`・`config.example.json`・README をそろえる。
