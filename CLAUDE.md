@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 概要
 
-beatoraja のプレーに合わせて、発狂BMS／Satellite 難易度表から練習譜面を提案するローカルツール。Python 3.9+ の標準ライブラリだけで動く（依存パッケージなし、ビルド・lint・テストの仕組みもない）。UI・ログ・コメント・コミットメッセージは日本語。
+beatoraja のプレーに合わせて、発狂BMS／Satellite 難易度表から練習譜面を提案するローカルツール。Python 3.9+ の標準ライブラリだけで動く（依存パッケージなし、ビルド・lint・テストの仕組みもない。GitHub Actions（`.github/workflows/ci.yml`）は Python 3.9 / 3.13 × Windows / Ubuntu で構文・import・`--help`・`config.example.json` と `DEFAULTS` の一致だけを確かめる）。UI・ログ・コメント・コミットメッセージは日本語。
 
 ## コマンド
 
