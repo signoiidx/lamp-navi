@@ -1,0 +1,10 @@
+{
+  "beatoraja_dir": "C:/beatoraja",
+  "player": "player1",
+  "bmsir_player_id": 0,
+  "tables": ["official", "satellite"],
+  "port": 8765,
+  "poll_seconds": 3,
+  "menu_size": 8,
+  "table_refresh_hours": 6
+}

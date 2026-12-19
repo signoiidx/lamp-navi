@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lamp-navi</title>
+<style>
+  :root { --bg:#14161b; --card:#1e2129; --line:#2c303b; --text:#e8eaf0; --sub:#9aa1b2; --accent:#6cc3ff; --ok:#7bd88f; --warn:#ffb86b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Yu Gothic UI","Meiryo",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 20px; display:grid; gap:16px; }
+  h1 { font-size: 18px; margin: 0; color: var(--sub); font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: var(--sub); font-weight: 600; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .fb-title { font-size: 20px; font-weight: 700; }
+  .fb-result { font-size: 16px; margin-top: 6px; }
+  .fb-result.up { color: var(--ok); }
+  .fb-comment { margin-top: 6px; color: var(--sub); }
+  .next { margin-top: 12px; padding-top: 10px; border-top:1px solid var(--line); }
+  .next .lbl { color: var(--accent); font-weight: 700; margin-right: 8px; }
+  table { width:100%; border-collapse: collapse; font-size: 14px; }
+  td, th { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { color: var(--sub); font-weight: 600; }
+  tr.done td { opacity: .5; }
+  tr.done td.st { opacity: 1; color: var(--ok); }
+  .cat { font-size: 12px; padding: 2px 6px; border-radius: 4px; background:#2a3242; white-space: nowrap; }
+  .lv { font-weight: 700; white-space: nowrap; }
+  .meta, .reason { color: var(--sub); font-size: 12px; }
+  .chips span { display:inline-block; margin: 2px 6px 2px 0; padding: 2px 8px; border-radius: 999px; background:#2a3242; font-size: 13px; }
+  .chips .weak { background:#4a2d2d; } .chips .strong { background:#2a4232; }
+  .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
+  button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  .empty { color: var(--sub); }
+  /* OBS 用の小さい表示 */
+  body.compact { background: transparent; }
+  body.compact main { max-width: 520px; padding: 8px; gap: 8px; }
+  body.compact .full { display: none; }
+  body.compact .card { background: rgba(20,22,27,.85); }
+</style>
+</head>
+<body>
+<main>
+  <div class="row full"><h1>lamp-navi</h1><span><button id="rebuild">メニューを作り直す</button> <button id="reload">BMS-IRから再読込</button></span></div>
+
+  <section class="card" id="feedback"><h2>プレー直後</h2><div class="empty">プレーすると、ここに結果と次の1曲が出ます。</div></section>
+
+  <section class="card" id="menu-card"><h2>今日の練習メニュー</h2><div id="menu"></div></section>
+
+  <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="profile"></div></section>
+</main>
+<script>
+const compact = new URLSearchParams(location.search).has("compact");
+if (compact) document.body.classList.add("compact");
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+const meta = m => `${m.notes ?? "?"} notes / BPM ${m.bpm ?? "?"}` + (m.owned ? "" : "（未所持）");
+
+function renderFeedback(st) {
+  const box = document.getElementById("feedback");
+  box.replaceChildren(el("h2", {}, "プレー直後"));
+  const ev = st.events[0];
+  if (!ev) {
+    box.append(el("div", { class: "empty" }, "プレーすると、ここに結果と次の1曲が出ます。"));
+  } else {
+    box.append(el("div", { class: "fb-title" }, ev.title),
+      el("div", { class: "fb-result" + (ev.lamp_up ? " up" : "") }, `${ev.time}　${ev.result}`),
+      el("div", { class: "fb-comment" }, ev.comment));
+  }
+  const n = st.next;
+  if (n) {
+    box.append(el("div", { class: "next" },
+      el("span", { class: "lbl" }, "次の1曲"),
+      el("span", { class: "lv" }, n.label + " "), n.name,
+      el("div", { class: "meta" }, `${meta(n)}　${n.lamp} → ${n.target}　${n.reason}`)));
+  }
+}
+
+function renderMenu(st) {
+  const box = document.getElementById("menu");
+  if (!st.menu.length) { box.replaceChildren(el("div", { class: "empty" }, "候補がありません")); return; }
+  const items = compact ? st.menu.filter(m => !m.done).slice(0, 3) : st.menu;
+  const t = el("table", {}, el("tr", {}, el("th", {}, "枠"), el("th", {}, "譜面"), el("th", {}, "目標"), el("th", {}, "状態")));
+  for (const m of items) {
+    t.append(el("tr", { class: m.done ? "done" : "" },
+      el("td", {}, el("span", { class: "cat" }, m.category)),
+      el("td", {}, el("span", { class: "lv" }, m.label + " "), m.name,
+        el("div", { class: "meta" }, meta(m)), compact ? null : el("div", { class: "reason" }, m.reason)),
+      el("td", {}, `${m.lamp} → ${m.target}`),
+      el("td", { class: "st" }, m.done ? "✓ 達成" : (m.plays ? `${m.plays} 回` : ""))));
+  }
+  box.replaceChildren(t);
+}
+
+function renderProfile(st) {
+  const box = document.getElementById("profile");
+  box.replaceChildren();
+  for (const p of st.profiles) {
+    const name = { official: "発狂BMS", satellite: "Satellite" }[p.table] || p.table;
+    const f = p.frontier;
+    const chips = el("div", { class: "chips" });
+    for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
+    for (const s of p.strong) chips.append(el("span", { class: "strong" }, "得意: " + s));
+    box.append(el("div", { style: "margin-bottom:10px" },
+      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips));
+  }
+}
+
+async function refresh() {
+  try {
+    const st = await (await fetch("/api/state")).json();
+    renderFeedback(st); renderMenu(st); if (!compact) renderProfile(st);
+  } catch (e) { /* サーバー停止中 */ }
+}
+async function post(path) { await fetch(path, { method: "POST" }); refresh(); }
+document.getElementById("rebuild").addEventListener("click", () => post("/api/rebuild"));
+document.getElementById("reload").addEventListener("click", () => post("/api/reload"));
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

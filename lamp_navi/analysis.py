@@ -1,0 +1,271 @@
+"""地力の推定、苦手タイプの判定、練習メニューと次の1曲の提案。"""
+from statistics import median
+
+from .config import TABLE_LABELS
+
+LAMP_NAMES = ["NO PLAY", "FAILED", "ASSIST", "LA", "EASY", "NORMAL", "HARD", "EX-HARD", "FC", "PERFECT", "MAX"]
+GAUGE_TARGETS = {4: "EASY", 5: "NORMAL", 6: "HARD"}
+
+NOTE_BINS = [(0, 1800, "〜1800"), (1800, 2200, "1800〜2200"), (2200, 2500, "2200〜2500"), (2500, 99999, "2500〜")]
+BPM_BINS = [(0, 150, "BPM150未満"), (150, 180, "BPM150〜180"), (180, 210, "BPM180〜210"), (210, 9999, "BPM210以上")]
+
+
+def lamp_name(v):
+    return LAMP_NAMES[v] if 0 <= v < len(LAMP_NAMES) else str(v)
+
+
+def _bin(value, bins):
+    if value is None:
+        return None
+    for lo, hi, name in bins:
+        if lo <= value < hi:
+            return name
+    return None
+
+
+def _lv(level):
+    try:
+        return float(level)
+    except (TypeError, ValueError):
+        return None
+
+
+class Chart:
+    __slots__ = ("md5", "sha256", "table", "level", "lv", "title", "subtitle", "notes", "min_bpm", "max_bpm",
+                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "date")
+
+    def __init__(self, table, md5, level, ir_lamp):
+        self.table, self.md5, self.level, self.ir_lamp = table, md5, level, ir_lamp
+        self.lv = _lv(level)
+        self.sha256 = self.title = self.subtitle = self.notes = self.min_bpm = self.max_bpm = None
+        self.local_lamp = self.ex = self.minbp = self.playcount = self.date = None
+
+    @property
+    def lamp(self):
+        return max(self.ir_lamp or 0, self.local_lamp or 0)
+
+    @property
+    def owned(self):
+        return self.sha256 is not None
+
+    @property
+    def soflan(self):
+        return self.min_bpm is not None and self.max_bpm is not None and self.max_bpm - self.min_bpm > 5
+
+    @property
+    def bpm(self):
+        """BPM固定ならその値。ソフランなら None（ギミックの極端な値があるため）。"""
+        if self.soflan:
+            return None
+        return self.max_bpm or self.min_bpm
+
+    @property
+    def bpm_text(self):
+        if self.min_bpm is None and self.max_bpm is None:
+            return "?"
+        if not self.soflan:
+            return str(self.bpm)
+        hi = self.max_bpm if self.max_bpm <= 999 else "999+"
+        return f"{self.min_bpm}〜{hi}"
+
+    @property
+    def note_bin(self):
+        return _bin(self.notes, NOTE_BINS)
+
+    @property
+    def bpm_bin(self):
+        return None if self.soflan else _bin(self.bpm, BPM_BINS)
+
+    @property
+    def label(self):
+        return f"{TABLE_LABELS.get(self.table, self.table + ' ')}{self.level}"
+
+    @property
+    def name(self):
+        t = self.title or "(曲名不明)"
+        if self.subtitle:
+            t += " " + self.subtitle
+        return t
+
+    def to_dict(self):
+        return {
+            "md5": self.md5, "table": self.table, "label": self.label, "name": self.name,
+            "notes": self.notes, "bpm": self.bpm_text, "soflan": self.soflan, "owned": self.owned,
+            "lamp": lamp_name(self.lamp), "lamp_value": self.lamp,
+            "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount,
+        }
+
+
+class Profile:
+    """1つの難易度表についての実力の推定。"""
+
+    def __init__(self, table, charts):
+        self.table = table
+        self.charts = [c for c in charts if c.lv is not None]
+        levels = sorted({c.lv for c in self.charts})
+        self.levels = []
+        for lv in levels:
+            cs = [c for c in self.charts if c.lv == lv]
+            played = [c for c in cs if c.lamp >= 1]
+            row = {"lv": lv, "label": cs[0].label, "total": len(cs), "played": len(played)}
+            for g in (4, 5, 6):
+                row[GAUGE_TARGETS[g]] = sum(1 for c in played if c.lamp >= g)
+            row["notes_median"] = median([c.notes for c in cs if c.notes] or [0])
+            self.levels.append(row)
+        self.frontier = {g: self._frontier(g) for g in (4, 5, 6)}
+        self.weak, self.strong, self.type_stats = self._types()
+
+    def _frontier(self, gauge, threshold=0.6, min_played=5):
+        """そのゲージでのクリア率が threshold を下回る最初のレベル。"""
+        name = GAUGE_TARGETS[gauge]
+        last = None
+        for row in self.levels:
+            if row["played"] < min_played:
+                continue
+            last = row["lv"]
+            if row[name] / row["played"] < threshold:
+                return row["lv"]
+        return (last + 1) if last is not None else None
+
+    def _types(self):
+        f = self.frontier[4]
+        if f is None:
+            return set(), set(), []
+        pool = [c for c in self.charts if f - 2 <= c.lv <= f + 1 and c.lamp >= 1]
+        if len(pool) < 10:
+            return set(), set(), []
+        overall = sum(c.lamp >= 4 for c in pool) / len(pool)
+        weak, strong, stats = set(), set(), []
+        for attr, bins, kind in (("note_bin", NOTE_BINS, "ノーツ数"), ("bpm_bin", BPM_BINS, "BPM")):
+            for _, _, name in bins:
+                cs = [c for c in pool if getattr(c, attr) == name]
+                if not cs:
+                    continue
+                rate = sum(c.lamp >= 4 for c in cs) / len(cs)
+                stats.append({"kind": kind, "bin": name, "n": len(cs), "rate": round(rate, 2)})
+                if len(cs) >= 6 and rate <= overall - 0.15:
+                    weak.add(name)
+                elif len(cs) >= 6 and rate >= overall + 0.15:
+                    strong.add(name)
+        return weak, strong, stats
+
+    def is_weak(self, c):
+        return c.note_bin in self.weak or c.bpm_bin in self.weak
+
+    def is_strong(self, c):
+        return c.note_bin in self.strong or c.bpm_bin in self.strong
+
+    def level_median_notes(self, lv):
+        for row in self.levels:
+            if row["lv"] == lv:
+                return row["notes_median"]
+        return 0
+
+    def summary(self):
+        lab = TABLE_LABELS.get(self.table, self.table)
+        fr = {GAUGE_TARGETS[g]: (f"{lab}{_fmt(v)}" if v is not None else "-") for g, v in self.frontier.items()}
+        return {"table": self.table, "frontier": fr, "weak": sorted(self.weak), "strong": sorted(self.strong),
+                "type_stats": self.type_stats, "levels": self.levels}
+
+
+def _fmt(v):
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+# ---- 候補づくり ---------------------------------------------------------------
+
+LAMP_BONUS = {3: 30, 2: 25, 1: 15, 0: 0}
+
+
+def candidates(profile):
+    """(chart, target_lamp, category, score, reason) のリスト。"""
+    out = []
+    fe, fn, fh = (profile.frontier[g] for g in (4, 5, 6))
+    for c in profile.charts:
+        if not c.owned:
+            continue  # 持っていない譜面は今すぐ遊べないので外す
+        med = profile.level_median_notes(c.lv) or (c.notes or 0)
+        notes_pen = ((c.notes or med) - med) / 50.0
+        weak = profile.is_weak(c)
+        tags = [t for t in (c.note_bin, c.bpm_bin) if t in profile.weak]
+        if fe is not None and c.lamp < 4 and fe - 3 <= c.lv <= fe - 1:
+            s = 50 + LAMP_BONUS.get(c.lamp, 0) + 5 * (c.lv - fe) - notes_pen
+            cat = "苦手克服" if weak else "地力"
+            why = f"{lamp_name(c.lamp)} → EASY。地力の範囲内" + (f"（苦手: {'・'.join(tags)}）" if tags else "")
+            out.append((c, 4, cat, s, why))
+        elif fe is not None and c.lamp < 4 and fe <= c.lv <= fe + 1 and not weak:
+            s = 20 + LAMP_BONUS.get(c.lamp, 0) + (10 if profile.is_strong(c) else 0) - notes_pen * 1.5
+            why = f"{lamp_name(c.lamp)} → EASY。少し上の挑戦枠" + ("（得意タイプ）" if profile.is_strong(c) else "")
+            out.append((c, 4, "挑戦", s, why))
+        elif fn is not None and c.lamp == 4 and fn - 3 <= c.lv <= fn:
+            s = 40 + 5 * (c.lv - fn) - notes_pen + (10 if weak else 0)
+            cat = "苦手克服" if weak else "ゲージ上げ"
+            why = "EASY → NORMAL。ノマゲ完走で体力をつける" + (f"（苦手: {'・'.join(tags)}）" if tags else "")
+            out.append((c, 5, cat, s, why))
+        elif fh is not None and c.lamp == 5 and fh - 3 <= c.lv <= fh:
+            s = 30 + 5 * (c.lv - fh) - notes_pen
+            out.append((c, 6, "ウォームアップ", s, "NORMAL → HARD。アップ兼ハード埋め"))
+    return out
+
+
+MENU_PLAN = [("ウォームアップ", 1), ("ゲージ上げ", 1), ("地力", 3), ("苦手克服", 2), ("挑戦", 1)]
+
+
+def build_menu(profiles, size=8, exclude=()):
+    cands = []
+    for p in profiles:
+        cands += candidates(p)
+    by_cat = {}
+    for item in sorted(cands, key=lambda x: -x[3]):
+        if item[0].md5 in exclude:
+            continue
+        by_cat.setdefault(item[2], []).append(item)
+    menu, used = [], set()
+
+    def take(cat, n):
+        for item in by_cat.get(cat, []):
+            if n <= 0:
+                break
+            if item[0].md5 in used:
+                continue
+            used.add(item[0].md5)
+            menu.append(item)
+            n -= 1
+        return n
+
+    left = 0
+    for cat, n in MENU_PLAN:
+        left += take(cat, n)
+    for cat in ("地力", "苦手克服", "ゲージ上げ", "ウォームアップ", "挑戦"):
+        if left <= 0 or len(menu) >= size:
+            break
+        left = take(cat, left)
+    order = {cat: i for i, (cat, _) in enumerate(MENU_PLAN)}
+    menu.sort(key=lambda x: (order.get(x[2], 9), x[0].lv))
+    return [menu_item(*m) for m in menu[:size]]
+
+
+def menu_item(c, target, cat, score, why):
+    d = c.to_dict()
+    d.update({"target": GAUGE_TARGETS[target], "target_value": target, "category": cat, "reason": why,
+              "score": round(score, 1)})
+    return d
+
+
+def suggest_next(profiles, played, stuck=False, exclude=()):
+    """直前にプレーした譜面に合わせた次の1曲。"""
+    prof = next((p for p in profiles if p.table == played.table), None)
+    if prof is None:
+        return None
+    pool = [x for x in candidates(prof) if x[0].md5 != played.md5 and x[0].md5 not in exclude]
+    if not pool:
+        return None
+    same_type = lambda c: (c.note_bin == played.note_bin) + (c.bpm_bin is not None and c.bpm_bin == played.bpm_bin)
+    if stuck:
+        # 詰まったら、同じタイプで1つ下のレベルに戻す
+        pool = [x for x in pool if x[0].lv <= played.lv - 1] or pool
+        key = lambda x: (-same_type(x[0]), -(x[0].lv), -x[3])
+    else:
+        pool = [x for x in pool if played.lv - 1 <= x[0].lv <= played.lv + 1] or pool
+        key = lambda x: (-same_type(x[0]), -x[3])
+    return menu_item(*sorted(pool, key=key)[0])

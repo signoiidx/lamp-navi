@@ -1,0 +1,180 @@
+"""データの読み込み、score.db の監視、プレー直後のフィードバック。"""
+import os
+import threading
+import time
+from datetime import datetime
+
+from . import bmsir, localdb
+from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
+
+STUCK_AFTER = 3  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
+
+
+class Navigator:
+    def __init__(self, cfg, log=print):
+        self.cfg, self.log = cfg, log
+        self.lock = threading.RLock()
+        self.charts = []          # 全表の Chart
+        self.by_sha = {}          # sha256 -> [Chart]（同じ譜面が複数の表にあることがある）
+        self.profiles = []
+        self.menu = []
+        self.events = []
+        self.next_up = None
+        self.session_start = time.time()
+        self.session_plays = {}   # md5 -> {"plays": n, "no_update": n}
+        self.snapshot = {}
+        self.last_date = 0
+        self.score_mtime = None
+        self.loaded_at = None
+
+    # ---- 読み込み ----
+    def load(self):
+        cfg = self.cfg
+        charts = []
+        for t in cfg["tables"]:
+            for row in bmsir.player_lamps(cfg["bmsir_player_id"], t, cfg["table_refresh_hours"], self.log):
+                charts.append(Chart(t, row["md5"], row["level"], row["ir_lamp"]))
+        md5s = {c.md5 for c in charts}
+        songs = localdb.load_songs(cfg["songdata_db"], md5s)
+        missing = [m for m in md5s if m not in songs]
+        remote = bmsir.chart_info(missing, self.log) if missing else {}
+        for c in charts:
+            s = songs.get(c.md5) or remote.get(c.md5)
+            if s:
+                c.title, c.subtitle, c.notes = s["title"], s["subtitle"], s["notes"]
+                c.min_bpm, c.max_bpm = s["min_bpm"], s["max_bpm"]
+                c.sha256 = s.get("sha256")
+        scores = localdb.load_scores(cfg["score_db"])
+        by_sha = {}
+        for c in charts:
+            if c.sha256:
+                by_sha.setdefault(c.sha256, []).append(c)
+                self._apply(c, scores.get(c.sha256))
+        with self.lock:
+            self.charts, self.by_sha, self.snapshot = charts, by_sha, scores
+            self.last_date = max((s["date"] for s in scores.values()), default=0)
+            self.profiles = [Profile(t, [c for c in charts if c.table == t]) for t in cfg["tables"]]
+            self.menu = build_menu(self.profiles, cfg["menu_size"])
+            self.loaded_at = time.time()
+        try:
+            self.score_mtime = os.path.getmtime(cfg["score_db"])
+        except OSError:
+            pass
+        owned = sum(1 for c in charts if c.owned)
+        self.log(f"[info] 読み込み完了: {len(charts)} 譜面（所持 {owned}）、メニュー {len(self.menu)} 曲")
+
+    @staticmethod
+    def _apply(c, s):
+        if not s:
+            return
+        c.local_lamp, c.ex, c.minbp, c.playcount, c.date = s["clear"], s["ex"], s["minbp"], s["playcount"], s["date"]
+
+    # ---- 監視 ----
+    def poll(self):
+        try:
+            m = os.path.getmtime(self.cfg["score_db"])
+        except OSError:
+            return
+        if m == self.score_mtime:
+            return
+        self.score_mtime = m
+        changed = localdb.load_scores(self.cfg["score_db"], since=self.last_date)
+        for sha, s in sorted(changed.items(), key=lambda kv: kv[1]["date"]):
+            self._on_play(sha, s)
+
+    def watch_forever(self):
+        while True:
+            try:
+                self.poll()
+            except Exception as e:  # 監視は止めない
+                self.log(f"[warn] 監視中のエラー: {e}")
+            time.sleep(self.cfg["poll_seconds"])
+
+    def _on_play(self, sha, new):
+        with self.lock:
+            old = self.snapshot.get(sha) or {"clear": 0, "ex": 0, "minbp": None, "playcount": 0, "date": 0}
+            self.snapshot[sha] = new
+            self.last_date = max(self.last_date, new["date"])
+            charts = self.by_sha.get(sha, [])
+            for c in charts:
+                self._apply(c, new)
+            ev = self._feedback(charts, old, new)
+            self.events.insert(0, ev)
+            del self.events[30:]
+            self.log(f"[play] {ev['title']} : {ev['result']}")
+
+    def _feedback(self, charts, old, new):
+        when = datetime.fromtimestamp(new["date"]).strftime("%H:%M")
+        if not charts:
+            return {"time": when, "in_table": False, "title": "表外の譜面", "result": "記録を更新しました"
+                    if new["clear"] > old["clear"] or new["ex"] > old["ex"] else "プレーしました",
+                    "comment": "発狂BMS／Satellite 表にない譜面なので、提案は前のままです。", "next": self.next_up}
+        c = max(charts, key=lambda x: x.lv or 0)
+        sp = self.session_plays.setdefault(c.md5, {"plays": 0, "no_update": 0})
+        sp["plays"] += 1
+        lamp_up = new["clear"] > old["clear"]
+        ex_up = new["ex"] - old["ex"] if old["ex"] else 0
+        bp_down = (old["minbp"] - new["minbp"]) if old["minbp"] not in (None, 2147483647) and new["minbp"] is not None else 0
+        parts = []
+        if lamp_up:
+            parts.append(f"ランプ更新 {lamp_name(old['clear'])} → {lamp_name(new['clear'])}")
+        if ex_up > 0:
+            parts.append(f"EX +{ex_up}")
+        if bp_down > 0:
+            parts.append(f"BP -{bp_down}（{new['minbp']}）")
+        updated = bool(parts)
+        sp["no_update"] = 0 if updated else sp["no_update"] + 1
+        result = "、".join(parts) if parts else f"更新なし（起動してから {sp['plays']} 回目）"
+
+        item = next((m for m in self.menu if m["md5"] == c.md5), None)
+        stuck = sp["no_update"] >= STUCK_AFTER
+        if item:
+            item["lamp"], item["lamp_value"] = lamp_name(c.lamp), c.lamp
+            item["done"] = c.lamp >= item["target_value"]
+            item["plays"] = sp["plays"]
+        if item and item["done"] and lamp_up:
+            comment = f"メニューの目標（{item['target']}）を達成。次に進みましょう。"
+        elif lamp_up:
+            comment = "前進です。この調子でもう一度か、同じタイプの別譜面へ。"
+        elif stuck:
+            comment = f"{sp['no_update']} 回続けて更新なし。いったん同じタイプで1つ下のレベルを挟みましょう。"
+        elif updated:
+            comment = "スコアは伸びています。ランプまでもう少し。"
+        elif item:
+            comment = f"もう一度いきましょう。あと {STUCK_AFTER - sp['no_update']} 回更新なしなら別の譜面に切り替えます。"
+        else:
+            comment = "同じくらいのレベルの別譜面で気分を変えるのもあり。"
+        exclude = {m["md5"] for m in self.menu if m.get("done")}
+        if item and item.get("done"):
+            self.next_up = self._next_from_menu(c)
+        elif item and not stuck:
+            self.next_up = item  # メニューの譜面はもう一度
+        else:
+            self.next_up = None
+        if self.next_up is None:
+            self.next_up = suggest_next(self.profiles, c, stuck=stuck, exclude=exclude)
+        return {"time": when, "in_table": True, "title": f"{c.label} {c.name}", "chart": c.to_dict(),
+                "result": result, "lamp_up": lamp_up, "comment": comment, "next": self.next_up}
+
+    def _next_from_menu(self, played):
+        """メニューで、いまの譜面より後ろにある未達成の譜面（最後まで行ったら先頭へ）。"""
+        idx = next((i for i, m in enumerate(self.menu) if m["md5"] == played.md5), -1)
+        order = self.menu[idx + 1:] + self.menu[:idx + 1]
+        return next((m for m in order if not m.get("done") and m["md5"] != played.md5), None)
+
+    # ---- 表示用 ----
+    def state(self):
+        with self.lock:
+            return {
+                "loaded_at": self.loaded_at,
+                "session_start": self.session_start,
+                "menu": self.menu,
+                "events": self.events[:10],
+                "next": self.next_up,
+                "profiles": [p.summary() for p in self.profiles],
+            }
+
+    def rebuild_menu(self):
+        with self.lock:
+            done = {m["md5"] for m in self.menu if m.get("done")}
+            self.menu = build_menu(self.profiles, self.cfg["menu_size"], exclude=done)
