@@ -52,6 +52,12 @@
   .empty { color: var(--sub); }
   .tables { display:flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; color: var(--sub); font-size: 14px; }
   .tables label { cursor: pointer; } .tables label.on { color: var(--text); }
+  .hist-counts { display:flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; }
+  .hist-counts b { font-size: 18px; margin: 0 2px; }
+  .hist-counts .meta { margin-left: 2px; }
+  .lamp-new { color: var(--ok); font-weight: 600; }
+  .weeks { width: auto; font-size: 13px; margin-top: 6px; } .weeks td { padding: 3px 6px; vertical-align: middle; border-bottom: none; }
+  .weeks .bar { width: 200px; }
   .notice { border-color: #5a4a2a; color: var(--sub); font-size: 13px; }
   .notice b { color: var(--warn); }
   /* OBS 用の小さい表示 */
@@ -68,6 +74,8 @@
   <section class="card" id="feedback"><h2>プレー直後</h2><div class="empty">プレーすると、ここに結果と次の1曲が出ます。</div></section>
 
   <section class="card" id="menu-card"><h2>今日の練習メニュー</h2><div id="menu"></div></section>
+
+  <section class="card full" id="history-card"><h2>ランプ更新の記録</h2><div id="history"></div></section>
 
   <section class="card full notice" id="delta-notice" hidden></section>
 
@@ -230,6 +238,41 @@ function renderProfile(st) {
     box.append(el("div", { class: "meta" }, `Delta System の傾向値：表の ${d.table_hits} / ${d.table_charts} 譜面`));
 }
 
+// scorelog.db から：今日のランプ更新と、週ごとの更新数（起動し直しても残る）
+function renderHistory(st) {
+  const box = document.getElementById("history");
+  const h = st.history;
+  if (!h) { box.replaceChildren(el("div", { class: "empty" }, "scorelog.db を読めませんでした")); return; }
+  const c = h.counts;
+  const cnt = (title, x) => el("span", {}, title, el("b", {}, x.n), "譜面", x.easy ? el("span", { class: "meta" }, `（EASY 以上に ${x.easy}）`) : null);
+  box.replaceChildren(el("div", { class: "hist-counts" }, cnt("今日", c.today), cnt("7日間", c.week), cnt("30日間", c.month)));
+  if (h.today.length) {
+    const t = el("table", {});
+    for (const u of h.today) {
+      t.append(el("tr", {}, el("td", { class: "meta" }, u.time),
+        el("td", {}, el("span", { class: "lv" }, u.label + " "), u.name),
+        el("td", {}, `${u.old} → `, el("span", { class: u.new_value >= 4 ? "lamp-new" : "" }, u.new))));
+    }
+    box.append(t);
+  } else {
+    box.append(el("div", { class: "empty" }, "今日はまだランプを更新していません" + (h.last ? `（最後の更新：${h.last}）` : "")));
+  }
+  const max = Math.max(1, ...h.weeks.map(w => w.n));
+  const wt = el("table", { class: "weeks" });
+  for (const w of h.weeks) {
+    wt.append(el("tr", {}, el("td", { class: "meta" }, w.label),
+      el("td", {}, el("div", { class: "bar" }, el("i", { style: `width:${Math.round(w.n / max * 100)}%` }))),
+      el("td", { class: "meta" }, `${w.n} 譜面` + (w.easy ? `（EASY 以上に ${w.easy}）` : ""))));
+  }
+  const det = el("details", { class: "types" });
+  det.open = weeksOpen;
+  det.addEventListener("toggle", () => { weeksOpen = det.open; });
+  det.append(el("summary", {}, "週ごとの更新数を見る"), wt);
+  box.append(det, el("div", { class: "meta how" },
+    `表にある譜面で、自己ベストのランプが上がった回数です（beatoraja の scorelog.db から。1 日は ${h.day_start_hour} 時で区切ります）。`));
+}
+let weeksOpen = false;
+
 // Delta System の CSV は配布しないので、ないときは自分で生成するよう案内する
 function renderDelta(st) {
   const box = document.getElementById("delta-notice");
@@ -246,7 +289,7 @@ async function refresh() {
     weakTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.weak)]));
     strongTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.strong)]));
     typeLabels = Object.assign({}, ...st.profiles.map(p => p.type_labels || {}));
-    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); renderDelta(st); }
+    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderHistory(st); renderProfile(st); renderDelta(st); }
   } catch (e) { /* サーバー停止中 */ }
 }
 async function post(path) { await fetch(path, { method: "POST" }); refresh(); }

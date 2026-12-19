@@ -6,6 +6,7 @@ from datetime import datetime
 
 from . import bmsir, delta, localdb
 from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
+from .history import LampHistory
 from .config import TABLE_LABELS, TABLE_NAMES
 
 SWITCH_AFTER = 1  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
@@ -29,6 +30,8 @@ class Navigator:
         self.snapshot = {}
         self.last_date = 0
         self.score_mtime = None
+        self.history = LampHistory()  # scorelog.db のランプ更新
+        self.log_mtime = None
         self.loaded_at = None
         self.delta_status = None
 
@@ -59,6 +62,11 @@ class Navigator:
             delta_status["table_charts"], delta_status["table_hits"] = len(charts), hit
             self.log(f"[info] Delta System: 表の {hit}/{len(charts)} 譜面（所持 {hit_owned}/{owned}）に傾向値あり")
         scores = localdb.load_scores(cfg["score_db"])
+        history = LampHistory()
+        try:
+            history.add(localdb.load_scorelog(cfg["scorelog_db"]))
+        except Exception as e:  # 履歴は表示だけなので、読めなくても提案は続ける
+            self.log(f"[warn] scorelog.db を読めませんでした: {e}")
         by_sha = {}
         for c in charts:
             if c.sha256:
@@ -73,10 +81,17 @@ class Navigator:
             self.shown = {m["md5"] for m in self.menu}
             self.loaded_at = time.time()
             self.delta_status = delta_status
+            self.history = history
         try:
             self.score_mtime = os.path.getmtime(cfg["score_db"])
         except OSError:
             pass
+        try:
+            self.log_mtime = os.path.getmtime(cfg["scorelog_db"])
+        except OSError:
+            pass
+        in_table = sum(1 for u in history.updates if u["sha256"] in by_sha)
+        self.log(f"[info] scorelog.db: ランプ更新 {len(history.updates)} 件（表の譜面 {in_table} 件）")
         owned = sum(1 for c in charts if c.owned)
         self.log(f"[info] 読み込み完了: {len(charts)} 譜面（所持 {owned}）、メニュー {len(self.menu)} 曲")
 
@@ -88,6 +103,10 @@ class Navigator:
 
     # ---- 監視 ----
     def poll(self):
+        self._poll_scores()
+        self._poll_log()
+
+    def _poll_scores(self):
         try:
             m = os.path.getmtime(self.cfg["score_db"])
         except OSError:
@@ -98,6 +117,18 @@ class Navigator:
         changed = localdb.load_scores(self.cfg["score_db"], since=self.last_date)
         for sha, s in sorted(changed.items(), key=lambda kv: kv[1]["date"]):
             self._on_play(sha, s)
+
+    def _poll_log(self):
+        try:
+            m = os.path.getmtime(self.cfg["scorelog_db"])
+        except OSError:
+            return
+        if m == self.log_mtime:
+            return
+        self.log_mtime = m
+        logs = localdb.load_scorelog(self.cfg["scorelog_db"], since=self.history.last_date)
+        with self.lock:
+            self.history.add(logs)
 
     def watch_forever(self):
         while True:
@@ -195,6 +226,7 @@ class Navigator:
                             "active": t in self.active} for t in self.cfg["tables"]],
                 "profiles": [p.summary() for p in self._active_profiles()],
                 "delta": self.delta_status,
+                "history": self.history.summary(self.by_sha, self.active),
             }
 
     def rebuild_menu(self, reroll=True):
