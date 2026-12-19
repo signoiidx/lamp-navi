@@ -4,11 +4,12 @@ import threading
 import time
 from datetime import datetime
 
-from . import bmsir, localdb
+from . import bmsir, delta, localdb
 from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
 from .config import TABLE_LABELS, TABLE_NAMES
 
-STUCK_AFTER = 3  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
+SWITCH_AFTER = 1  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
+DROP_AFTER = 2  # 同じ譜面で更新なしがこの回数続いたら同じタイプで1つ下のレベルをすすめる
 
 
 class Navigator:
@@ -28,6 +29,7 @@ class Navigator:
         self.last_date = 0
         self.score_mtime = None
         self.loaded_at = None
+        self.delta_status = None
 
     # ---- 読み込み ----
     def load(self):
@@ -46,6 +48,15 @@ class Navigator:
                 c.title, c.subtitle, c.notes = s["title"], s["subtitle"], s["notes"]
                 c.min_bpm, c.max_bpm = s["min_bpm"], s["max_bpm"]
                 c.sha256 = s.get("sha256")
+        deltas, delta_status = delta.load(cfg["delta_csv"], self.log)
+        for c in charts:
+            c.delta = deltas.get(c.md5.lower()) if c.md5 else None
+        if deltas:
+            hit = sum(1 for c in charts if c.delta)
+            owned = sum(1 for c in charts if c.owned)
+            hit_owned = sum(1 for c in charts if c.owned and c.delta)
+            delta_status["table_charts"], delta_status["table_hits"] = len(charts), hit
+            self.log(f"[info] Delta System: 表の {hit}/{len(charts)} 譜面（所持 {hit_owned}/{owned}）に傾向値あり")
         scores = localdb.load_scores(cfg["score_db"])
         by_sha = {}
         for c in charts:
@@ -59,6 +70,7 @@ class Navigator:
             self.active = [t for t in cfg["tables"] if t in self.active]
             self.menu = build_menu(self._active_profiles(), cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
             self.loaded_at = time.time()
+            self.delta_status = delta_status
         try:
             self.score_mtime = os.path.getmtime(cfg["score_db"])
         except OSError:
@@ -130,7 +142,8 @@ class Navigator:
         result = "、".join(parts) if parts else f"更新なし（起動してから {sp['plays']} 回目）"
 
         item = next((m for m in self.menu if m["md5"] == c.md5), None)
-        stuck = sp["no_update"] >= STUCK_AFTER
+        switch = sp["no_update"] >= SWITCH_AFTER
+        drop = sp["no_update"] >= DROP_AFTER
         if item:
             item["lamp"], item["lamp_value"] = lamp_name(c.lamp), c.lamp
             item["done"] = c.lamp >= item["target_value"]
@@ -139,23 +152,25 @@ class Navigator:
             comment = f"メニューの目標（{item['target']}）を達成。次に進みましょう。"
         elif lamp_up:
             comment = "前進です。この調子でもう一度か、同じタイプの別譜面へ。"
-        elif stuck:
-            comment = f"{sp['no_update']} 回続けて更新なし。いったん同じタイプで1つ下のレベルを挟みましょう。"
         elif updated:
             comment = "スコアは伸びています。ランプまでもう少し。"
-        elif item:
-            comment = f"もう一度いきましょう。あと {STUCK_AFTER - sp['no_update']} 回更新なしなら別の譜面に切り替えます。"
+        elif drop:
+            comment = f"{sp['no_update']} 回続けて更新なし。いったん同じタイプで1つ下のレベルを挟みましょう。"
+        elif switch:
+            comment = "更新なし。別の譜面に切り替えて、あとでまた戻ってきましょう。"
         else:
             comment = "同じくらいのレベルの別譜面で気分を変えるのもあり。"
         exclude = {m["md5"] for m in self.menu if m.get("done")}
         if item and item.get("done"):
             self.next_up = self._next_from_menu(c)
-        elif item and not stuck:
-            self.next_up = item  # メニューの譜面はもう一度
+        elif item and not switch:
+            self.next_up = item  # スコアが伸びているメニューの譜面はもう一度
+        elif item and not drop:
+            self.next_up = self._next_from_menu(c)  # 1回更新なしならメニューの次の譜面へ
         else:
             self.next_up = None
         if self.next_up is None:
-            self.next_up = suggest_next(self._active_profiles(), c, stuck=stuck, exclude=exclude)
+            self.next_up = suggest_next(self._active_profiles(), c, stuck=drop, exclude=exclude)
         return {"time": when, "in_table": True, "title": f"{c.label} {c.name}", "chart": c.to_dict(),
                 "result": result, "lamp_up": lamp_up, "comment": comment, "next": self.next_up}
 
@@ -177,6 +192,7 @@ class Navigator:
                 "tables": [{"id": t, "name": TABLE_NAMES.get(t, t), "label": TABLE_LABELS.get(t, t),
                             "active": t in self.active} for t in self.cfg["tables"]],
                 "profiles": [p.summary() for p in self._active_profiles()],
+                "delta": self.delta_status,
             }
 
     def rebuild_menu(self):

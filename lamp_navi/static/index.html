@@ -28,11 +28,18 @@
   .meta, .reason { color: var(--sub); font-size: 12px; }
   .chips span { display:inline-block; margin: 2px 6px 2px 0; padding: 2px 8px; border-radius: 999px; background:#2a3242; font-size: 13px; }
   .chips .weak { background:#4a2d2d; } .chips .strong { background:#2a4232; }
+  .tag { display:inline-block; margin-left: 4px; padding: 0 5px; border-radius: 4px; background:#2a3242; font-size: 11px; }
+  .tag.weak { background:#4a2d2d; } .tag.strong { background:#2a4232; }
+  .delta-stats { margin-top: 6px; font-size: 12px; color: var(--sub); }
+  .delta-stats span { display:inline-block; margin-right: 12px; }
+  .delta-stats .weak { color: #ff8a8a; } .delta-stats .strong { color: var(--ok); }
   .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   .empty { color: var(--sub); }
   .tables { display:flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; color: var(--sub); font-size: 14px; }
   .tables label { cursor: pointer; } .tables label.on { color: var(--text); }
+  .notice { border-color: #5a4a2a; color: var(--sub); font-size: 13px; }
+  .notice b { color: var(--warn); }
   /* OBS 用の小さい表示 */
   body.compact { background: transparent; }
   body.compact main { max-width: 520px; padding: 8px; gap: 8px; }
@@ -47,6 +54,8 @@
   <section class="card" id="feedback"><h2>プレー直後</h2><div class="empty">プレーすると、ここに結果と次の1曲が出ます。</div></section>
 
   <section class="card" id="menu-card"><h2>今日の練習メニュー</h2><div id="menu"></div></section>
+
+  <section class="card full notice" id="delta-notice" hidden></section>
 
   <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="tables" class="tables"></div><div id="profile"></div></section>
 </main>
@@ -63,6 +72,14 @@ function el(tag, attrs = {}, ...children) {
   return e;
 }
 const meta = m => `${m.notes ?? "?"} notes / BPM ${m.bpm ?? "?"}` + (m.owned ? "" : "（未所持）");
+let weakTags = {}, strongTags = {};  // 表 -> 苦手／得意の集合
+// Delta System の印（COMPLEX高 など）。苦手／得意になっている印は色を変える
+function tags(m) {
+  if (compact || !m.delta_tags || !m.delta_tags.length) return null;
+  const w = weakTags[m.table] || new Set(), s = strongTags[m.table] || new Set();
+  return el("span", {}, ...m.delta_tags.map(t =>
+    el("span", { class: "tag" + (w.has(t) ? " weak" : s.has(t) ? " strong" : "") }, t)));
+}
 
 function renderFeedback(st) {
   const box = document.getElementById("feedback");
@@ -80,7 +97,7 @@ function renderFeedback(st) {
     box.append(el("div", { class: "next" },
       el("span", { class: "lbl" }, "次の1曲"),
       el("span", { class: "lv" }, n.label + " "), n.name,
-      el("div", { class: "meta" }, `${meta(n)}　${n.lamp} → ${n.target}　${n.reason}`)));
+      el("div", { class: "meta" }, `${meta(n)}　${n.lamp} → ${n.target}　${n.reason}`, tags(n))));
   }
 }
 
@@ -93,7 +110,7 @@ function renderMenu(st) {
     t.append(el("tr", { class: m.done ? "done" : "" },
       el("td", {}, el("span", { class: "cat" }, m.category)),
       el("td", {}, el("span", { class: "lv" }, m.label + " "), m.name,
-        el("div", { class: "meta" }, meta(m)), compact ? null : el("div", { class: "reason" }, m.reason)),
+        el("div", { class: "meta" }, meta(m), tags(m)), compact ? null : el("div", { class: "reason" }, m.reason)),
       el("td", {}, `${m.lamp} → ${m.target}`),
       el("td", { class: "st" }, m.done ? "✓ 達成" : (m.plays ? `${m.plays} 回` : ""))));
   }
@@ -132,15 +149,40 @@ function renderProfile(st) {
     const chips = el("div", { class: "chips" });
     for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
     for (const s of p.strong) chips.append(el("span", { class: "strong" }, "得意: " + s));
+    const ds = p.type_stats.filter(s => s.kind === "傾向");
+    let stats = null;
+    if (ds.length && p.overall != null) {
+      stats = el("div", { class: "delta-stats" }, `傾向別の EASY 以上（全体 ${Math.round(p.overall * 100)}%）：`);
+      for (const s of ds) {
+        const diff = Math.round((s.rate - p.overall) * 100);
+        const cls = p.weak.includes(s.bin) ? "weak" : p.strong.includes(s.bin) ? "strong" : "";
+        stats.append(el("span", { class: cls }, `${s.bin} ${Math.round(s.rate * 100)}%（${diff >= 0 ? "+" : ""}${diff}、${s.n}譜面）`));
+      }
+    }
     box.append(el("div", { style: "margin-bottom:10px" },
-      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips));
+      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips, stats));
   }
+  const d = st.delta;
+  if (d && d.loaded && d.table_charts)
+    box.append(el("div", { class: "meta" }, `Delta System の傾向値：表の ${d.table_hits} / ${d.table_charts} 譜面`));
+}
+
+// Delta System の CSV は配布しないので、ないときは自分で生成するよう案内する
+function renderDelta(st) {
+  const box = document.getElementById("delta-notice");
+  const d = st.delta;
+  if (!d || d.loaded) { box.hidden = true; return; }
+  box.hidden = false;
+  box.replaceChildren(el("b", {}, "Delta System の傾向値を使うと、皿・ロングノート・リズムなどの苦手も判定できます"),
+    el("div", {}, d.message));
 }
 
 async function refresh() {
   try {
     const st = await (await fetch("/api/state")).json();
-    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); }
+    weakTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.weak)]));
+    strongTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.strong)]));
+    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); renderDelta(st); }
   } catch (e) { /* サーバー停止中 */ }
 }
 async function post(path) { await fetch(path, { method: "POST" }); refresh(); }

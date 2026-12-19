@@ -2,12 +2,15 @@
 from statistics import median
 
 from .config import TABLE_LABELS, TABLE_NAMES
+from .delta import METRICS
 
 LAMP_NAMES = ["NO PLAY", "FAILED", "ASSIST", "LA", "EASY", "NORMAL", "HARD", "EX-HARD", "FC", "PERFECT", "MAX"]
 GAUGE_TARGETS = {4: "EASY", 5: "NORMAL", 6: "HARD"}
 
 NOTE_BINS = [(0, 1800, "〜1800"), (1800, 2200, "1800〜2200"), (2200, 2500, "2200〜2500"), (2500, 99999, "2500〜")]
 BPM_BINS = [(0, 150, "BPM150未満"), (150, 180, "BPM150〜180"), (180, 210, "BPM180〜210"), (210, 9999, "BPM210以上")]
+DELTA_HIGH = 0.75     # 同じレベルの中でこの割合より上の値を「その傾向が強い」とする
+DELTA_MIN_CHARTS = 8  # 同じレベルで傾向値のある譜面がこれより少なければ判定しない
 
 
 def lamp_name(v):
@@ -32,13 +35,15 @@ def _lv(level):
 
 class Chart:
     __slots__ = ("md5", "sha256", "table", "level", "lv", "title", "subtitle", "notes", "min_bpm", "max_bpm",
-                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "date")
+                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "date", "delta", "delta_tags")
 
     def __init__(self, table, md5, level, ir_lamp):
         self.table, self.md5, self.level, self.ir_lamp = table, md5, level, ir_lamp
         self.lv = _lv(level)
         self.sha256 = self.title = self.subtitle = self.notes = self.min_bpm = self.max_bpm = None
         self.local_lamp = self.ex = self.minbp = self.playcount = self.date = None
+        self.delta = None       # Delta System の傾向値 {指標: 値}（CSV がなければ None）
+        self.delta_tags = ()    # 同じ表・同じレベルの中で強い傾向（例: "SCRATCH高"）。Profile が付ける
 
     @property
     def lamp(self):
@@ -77,6 +82,11 @@ class Chart:
         return None if self.soflan else _bin(self.bpm, BPM_BINS)
 
     @property
+    def tags(self):
+        """苦手／得意の判定に使うタイプ（ノーツ数・BPM の区分と、Delta System の強い傾向）。"""
+        return [t for t in (self.note_bin, self.bpm_bin) if t] + list(self.delta_tags)
+
+    @property
     def label(self):
         return f"{TABLE_LABELS.get(self.table, self.table + ' ')}{self.level}"
 
@@ -93,6 +103,7 @@ class Chart:
             "notes": self.notes, "bpm": self.bpm_text, "soflan": self.soflan, "owned": self.owned,
             "lamp": lamp_name(self.lamp), "lamp_value": self.lamp,
             "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount,
+            "delta": self.delta, "delta_tags": list(self.delta_tags),
         }
 
 
@@ -112,8 +123,26 @@ class Profile:
                 row[GAUGE_TARGETS[g]] = sum(1 for c in played if c.lamp >= g)
             row["notes_median"] = median([c.notes for c in cs if c.notes] or [0])
             self.levels.append(row)
+        self._tag_delta(levels)
         self.frontier = {g: self._frontier(g) for g in (4, 5, 6)}
+        self.overall = None  # 苦手／得意の判定に使った範囲の EASY 以上の割合
         self.weak, self.strong, self.type_stats = self._types()
+
+    def _tag_delta(self, levels):
+        """傾向値はレベルが上がるほど全体に高くなるので、同じレベルの中での上位を「その傾向が強い」とする。"""
+        for lv in levels:
+            cs = [c for c in self.charts if c.lv == lv and c.delta]
+            if len(cs) < DELTA_MIN_CHARTS:
+                continue
+            tags = {id(c): [] for c in cs}
+            for m in METRICS:
+                vals = sorted(c.delta[m] for c in cs)
+                cut = vals[min(len(vals) - 1, int(len(vals) * DELTA_HIGH))]
+                for c in cs:
+                    if c.delta[m] > 0 and c.delta[m] >= cut:
+                        tags[id(c)].append(f"{m}高")
+            for c in cs:
+                c.delta_tags = tuple(tags[id(c)])
 
     def _frontier(self, gauge, threshold=0.6, min_played=5):
         """そのゲージでのクリア率が threshold を下回る最初のレベル。"""
@@ -135,25 +164,28 @@ class Profile:
         if len(pool) < 10:
             return set(), set(), []
         overall = sum(c.lamp >= 4 for c in pool) / len(pool)
+        self.overall = round(overall, 2)
         weak, strong, stats = set(), set(), []
-        for attr, bins, kind in (("note_bin", NOTE_BINS, "ノーツ数"), ("bpm_bin", BPM_BINS, "BPM")):
-            for _, _, name in bins:
-                cs = [c for c in pool if getattr(c, attr) == name]
-                if not cs:
-                    continue
-                rate = sum(c.lamp >= 4 for c in cs) / len(cs)
-                stats.append({"kind": kind, "bin": name, "n": len(cs), "rate": round(rate, 2)})
-                if len(cs) >= 6 and rate <= overall - 0.15:
-                    weak.add(name)
-                elif len(cs) >= 6 and rate >= overall + 0.15:
-                    strong.add(name)
+        groups = [("ノーツ数", name, lambda c, n=name: c.note_bin == n) for _, _, name in NOTE_BINS]
+        groups += [("BPM", name, lambda c, n=name: c.bpm_bin == n) for _, _, name in BPM_BINS]
+        groups += [("傾向", f"{m}高", lambda c, t=f"{m}高": t in c.delta_tags) for m in METRICS]
+        for kind, name, match in groups:
+            cs = [c for c in pool if match(c)]
+            if not cs:
+                continue
+            rate = sum(c.lamp >= 4 for c in cs) / len(cs)
+            stats.append({"kind": kind, "bin": name, "n": len(cs), "rate": round(rate, 2)})
+            if len(cs) >= 6 and rate <= overall - 0.15:
+                weak.add(name)
+            elif len(cs) >= 6 and rate >= overall + 0.15:
+                strong.add(name)
         return weak, strong, stats
 
     def is_weak(self, c):
-        return c.note_bin in self.weak or c.bpm_bin in self.weak
+        return any(t in self.weak for t in c.tags)
 
     def is_strong(self, c):
-        return c.note_bin in self.strong or c.bpm_bin in self.strong
+        return any(t in self.strong for t in c.tags)
 
     def level_median_notes(self, lv):
         for row in self.levels:
@@ -164,8 +196,9 @@ class Profile:
     def summary(self):
         lab = TABLE_LABELS.get(self.table, self.table)
         fr = {GAUGE_TARGETS[g]: (f"{lab}{_fmt(v)}" if v is not None else "-") for g, v in self.frontier.items()}
-        return {"table": self.table, "name": TABLE_NAMES.get(self.table, self.table), "frontier": fr, "weak": sorted(self.weak), "strong": sorted(self.strong),
-                "type_stats": self.type_stats, "levels": self.levels}
+        return {"table": self.table, "name": TABLE_NAMES.get(self.table, self.table), "frontier": fr,
+                "weak": sorted(self.weak), "strong": sorted(self.strong),
+                "type_stats": self.type_stats, "overall": self.overall, "levels": self.levels}
 
 
 def _fmt(v):
@@ -187,7 +220,7 @@ def candidates(profile):
         med = profile.level_median_notes(c.lv) or (c.notes or 0)
         notes_pen = ((c.notes or med) - med) / 50.0
         weak = profile.is_weak(c)
-        tags = [t for t in (c.note_bin, c.bpm_bin) if t in profile.weak]
+        tags = [t for t in c.tags if t in profile.weak]
         if fe is not None and c.lamp == 0:
             if fe - 2 <= c.lv <= fe + 3:
                 # 未プレイ：境目に近いほど、ノーツが少ないほど、得意タイプほど先に
@@ -284,7 +317,8 @@ def suggest_next(profiles, played, stuck=False, exclude=()):
     pool = [x for x in candidates(prof) if x[0].md5 != played.md5 and x[0].md5 not in exclude]
     if not pool:
         return None
-    same_type = lambda c: (c.note_bin == played.note_bin) + (c.bpm_bin is not None and c.bpm_bin == played.bpm_bin)
+    played_tags = set(played.tags)
+    same_type = lambda c: len(played_tags.intersection(c.tags))
     if stuck:
         # 詰まったら、同じタイプで1つ下のレベルに戻す
         pool = [x for x in pool if x[0].lv <= played.lv - 1] or pool
