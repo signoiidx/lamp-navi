@@ -4,7 +4,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import bmsir, localdb
+from . import bmsir, delta, localdb
 from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
 
 SWITCH_AFTER = 1  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
@@ -27,6 +27,7 @@ class Navigator:
         self.last_date = 0
         self.score_mtime = None
         self.loaded_at = None
+        self.delta_status = None
 
     # ---- 読み込み ----
     def load(self):
@@ -45,6 +46,15 @@ class Navigator:
                 c.title, c.subtitle, c.notes = s["title"], s["subtitle"], s["notes"]
                 c.min_bpm, c.max_bpm = s["min_bpm"], s["max_bpm"]
                 c.sha256 = s.get("sha256")
+        deltas, delta_status = delta.load(cfg["delta_csv"], self.log)
+        for c in charts:
+            c.delta = deltas.get(c.md5.lower()) if c.md5 else None
+        if deltas:
+            hit = sum(1 for c in charts if c.delta)
+            owned = sum(1 for c in charts if c.owned)
+            hit_owned = sum(1 for c in charts if c.owned and c.delta)
+            delta_status["table_charts"], delta_status["table_hits"] = len(charts), hit
+            self.log(f"[info] Delta System: 表の {hit}/{len(charts)} 譜面（所持 {hit_owned}/{owned}）に傾向値あり")
         scores = localdb.load_scores(cfg["score_db"])
         by_sha = {}
         for c in charts:
@@ -57,6 +67,7 @@ class Navigator:
             self.profiles = [Profile(t, [c for c in charts if c.table == t]) for t in cfg["tables"]]
             self.menu = build_menu(self.profiles, cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
             self.loaded_at = time.time()
+            self.delta_status = delta_status
         try:
             self.score_mtime = os.path.getmtime(cfg["score_db"])
         except OSError:
@@ -176,6 +187,7 @@ class Navigator:
                 "events": self.events[:10],
                 "next": self.next_up,
                 "profiles": [p.summary() for p in self.profiles],
+                "delta": self.delta_status,
             }
 
     def rebuild_menu(self):
