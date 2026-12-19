@@ -7,7 +7,8 @@ from datetime import datetime
 from . import bmsir, localdb
 from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
 
-STUCK_AFTER = 3  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
+SWITCH_AFTER = 1  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
+DROP_AFTER = 2  # 同じ譜面で更新なしがこの回数続いたら同じタイプで1つ下のレベルをすすめる
 
 
 class Navigator:
@@ -127,7 +128,8 @@ class Navigator:
         result = "、".join(parts) if parts else f"更新なし（起動してから {sp['plays']} 回目）"
 
         item = next((m for m in self.menu if m["md5"] == c.md5), None)
-        stuck = sp["no_update"] >= STUCK_AFTER
+        switch = sp["no_update"] >= SWITCH_AFTER
+        drop = sp["no_update"] >= DROP_AFTER
         if item:
             item["lamp"], item["lamp_value"] = lamp_name(c.lamp), c.lamp
             item["done"] = c.lamp >= item["target_value"]
@@ -136,23 +138,25 @@ class Navigator:
             comment = f"メニューの目標（{item['target']}）を達成。次に進みましょう。"
         elif lamp_up:
             comment = "前進です。この調子でもう一度か、同じタイプの別譜面へ。"
-        elif stuck:
-            comment = f"{sp['no_update']} 回続けて更新なし。いったん同じタイプで1つ下のレベルを挟みましょう。"
         elif updated:
             comment = "スコアは伸びています。ランプまでもう少し。"
-        elif item:
-            comment = f"もう一度いきましょう。あと {STUCK_AFTER - sp['no_update']} 回更新なしなら別の譜面に切り替えます。"
+        elif drop:
+            comment = f"{sp['no_update']} 回続けて更新なし。いったん同じタイプで1つ下のレベルを挟みましょう。"
+        elif switch:
+            comment = "更新なし。別の譜面に切り替えて、あとでまた戻ってきましょう。"
         else:
             comment = "同じくらいのレベルの別譜面で気分を変えるのもあり。"
         exclude = {m["md5"] for m in self.menu if m.get("done")}
         if item and item.get("done"):
             self.next_up = self._next_from_menu(c)
-        elif item and not stuck:
-            self.next_up = item  # メニューの譜面はもう一度
+        elif item and not switch:
+            self.next_up = item  # スコアが伸びているメニューの譜面はもう一度
+        elif item and not drop:
+            self.next_up = self._next_from_menu(c)  # 1回更新なしならメニューの次の譜面へ
         else:
             self.next_up = None
         if self.next_up is None:
-            self.next_up = suggest_next(self.profiles, c, stuck=stuck, exclude=exclude)
+            self.next_up = suggest_next(self.profiles, c, stuck=drop, exclude=exclude)
         return {"time": when, "in_table": True, "title": f"{c.label} {c.name}", "chart": c.to_dict(),
                 "result": result, "lamp_up": lamp_up, "comment": comment, "next": self.next_up}
 
