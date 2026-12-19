@@ -31,6 +31,8 @@
   .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   .empty { color: var(--sub); }
+  .tables { display:flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; color: var(--sub); font-size: 14px; }
+  .tables label { cursor: pointer; } .tables label.on { color: var(--text); }
   /* OBS 用の小さい表示 */
   body.compact { background: transparent; }
   body.compact main { max-width: 520px; padding: 8px; gap: 8px; }
@@ -46,7 +48,7 @@
 
   <section class="card" id="menu-card"><h2>今日の練習メニュー</h2><div id="menu"></div></section>
 
-  <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="profile"></div></section>
+  <section class="card full" id="profile-card"><h2>実力の目安</h2><div id="tables" class="tables"></div><div id="profile"></div></section>
 </main>
 <script>
 const compact = new URLSearchParams(location.search).has("compact");
@@ -98,9 +100,32 @@ function renderMenu(st) {
   box.replaceChildren(t);
 }
 
+let tablesBusy = false;
+function renderTables(st) {
+  if (tablesBusy) return;  // 送信中は表示を戻さない
+  const box = document.getElementById("tables");
+  box.replaceChildren(el("span", {}, "対象の表:"));
+  for (const t of st.tables) {
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = t.active;
+    cb.addEventListener("change", setTables);
+    cb.dataset.id = t.id;
+    box.append(el("label", { class: t.active ? "on" : "" }, cb, ` ${t.name}（${t.label}）`));
+  }
+}
+async function setTables() {
+  const tables = [...document.querySelectorAll("#tables input:checked")].map(cb => cb.dataset.id);
+  tablesBusy = true;
+  try {
+    await fetch("/api/tables", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tables }) });
+  } finally { tablesBusy = false; }
+  refresh();
+}
+
 function renderProfile(st) {
   const box = document.getElementById("profile");
   box.replaceChildren();
+  if (!st.profiles.length) box.append(el("div", { class: "empty" }, "対象の表を 1 つ以上選んでください"));
   for (const p of st.profiles) {
     const name = p.name || p.table;
     const f = p.frontier;
@@ -115,7 +140,7 @@ function renderProfile(st) {
 async function refresh() {
   try {
     const st = await (await fetch("/api/state")).json();
-    renderFeedback(st); renderMenu(st); if (!compact) renderProfile(st);
+    renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); }
   } catch (e) { /* サーバー停止中 */ }
 }
 async function post(path) { await fetch(path, { method: "POST" }); refresh(); }

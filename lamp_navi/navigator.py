@@ -6,6 +6,7 @@ from datetime import datetime
 
 from . import bmsir, localdb
 from .analysis import Chart, Profile, build_menu, lamp_name, suggest_next
+from .config import TABLE_LABELS, TABLE_NAMES
 
 STUCK_AFTER = 3  # 同じ譜面で更新なしがこの回数続いたら別の譜面をすすめる
 
@@ -17,6 +18,7 @@ class Navigator:
         self.charts = []          # 全表の Chart
         self.by_sha = {}          # sha256 -> [Chart]（同じ譜面が複数の表にあることがある）
         self.profiles = []
+        self.active = list(cfg["tables"])  # 提案に使う表（画面のチェックボックスで切り替える）
         self.menu = []
         self.events = []
         self.next_up = None
@@ -54,7 +56,8 @@ class Navigator:
             self.charts, self.by_sha, self.snapshot = charts, by_sha, scores
             self.last_date = max((s["date"] for s in scores.values()), default=0)
             self.profiles = [Profile(t, [c for c in charts if c.table == t]) for t in cfg["tables"]]
-            self.menu = build_menu(self.profiles, cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
+            self.active = [t for t in cfg["tables"] if t in self.active]
+            self.menu = build_menu(self._active_profiles(), cfg["menu_size"], noplay_slots=cfg["noplay_slots"])
             self.loaded_at = time.time()
         try:
             self.score_mtime = os.path.getmtime(cfg["score_db"])
@@ -97,8 +100,8 @@ class Navigator:
             self.last_date = max(self.last_date, new["date"])
             charts = self.by_sha.get(sha, [])
             for c in charts:
-                self._apply(c, new)
-            ev = self._feedback(charts, old, new)
+                self._apply(c, new)  # 対象外の表の譜面も、推定のためにランプは反映しておく
+            ev = self._feedback([c for c in charts if c.table in self.active], old, new)
             self.events.insert(0, ev)
             del self.events[30:]
             self.log(f"[play] {ev['title']} : {ev['result']}")
@@ -108,7 +111,7 @@ class Navigator:
         if not charts:
             return {"time": when, "in_table": False, "title": "表外の譜面", "result": "記録を更新しました"
                     if new["clear"] > old["clear"] or new["ex"] > old["ex"] else "プレーしました",
-                    "comment": "設定した難易度表にない譜面なので、提案は前のままです。", "next": self.next_up}
+                    "comment": "対象にしている難易度表にない譜面なので、提案は前のままです。", "next": self.next_up}
         c = max(charts, key=lambda x: x.lv or 0)
         sp = self.session_plays.setdefault(c.md5, {"plays": 0, "no_update": 0})
         sp["plays"] += 1
@@ -152,7 +155,7 @@ class Navigator:
         else:
             self.next_up = None
         if self.next_up is None:
-            self.next_up = suggest_next(self.profiles, c, stuck=stuck, exclude=exclude)
+            self.next_up = suggest_next(self._active_profiles(), c, stuck=stuck, exclude=exclude)
         return {"time": when, "in_table": True, "title": f"{c.label} {c.name}", "chart": c.to_dict(),
                 "result": result, "lamp_up": lamp_up, "comment": comment, "next": self.next_up}
 
@@ -171,10 +174,24 @@ class Navigator:
                 "menu": self.menu,
                 "events": self.events[:10],
                 "next": self.next_up,
-                "profiles": [p.summary() for p in self.profiles],
+                "tables": [{"id": t, "name": TABLE_NAMES.get(t, t), "label": TABLE_LABELS.get(t, t),
+                            "active": t in self.active} for t in self.cfg["tables"]],
+                "profiles": [p.summary() for p in self._active_profiles()],
             }
 
     def rebuild_menu(self):
         with self.lock:
             done = {m["md5"] for m in self.menu if m.get("done")}
-            self.menu = build_menu(self.profiles, self.cfg["menu_size"], exclude=done, noplay_slots=self.cfg["noplay_slots"])
+            self.menu = build_menu(self._active_profiles(), self.cfg["menu_size"], exclude=done,
+                                   noplay_slots=self.cfg["noplay_slots"])
+
+    def _active_profiles(self):
+        return [p for p in self.profiles if p.table in self.active]
+
+    def set_active_tables(self, tables):
+        """提案に使う表を切り替えて、メニューと次の1曲を作り直す。"""
+        with self.lock:
+            self.active = [t for t in self.cfg["tables"] if t in set(tables)]
+            if self.next_up and self.next_up["table"] not in self.active:
+                self.next_up = None
+            self.rebuild_menu()

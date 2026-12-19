@@ -31,6 +31,17 @@ def make_handler(nav):
             if self.path == "/api/rebuild":
                 nav.rebuild_menu()
                 self._send(200, b"{}", "application/json")
+            elif self.path == "/api/tables":
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    tables = body["tables"]
+                    if not isinstance(tables, list):
+                        raise ValueError
+                except (ValueError, KeyError, TypeError):
+                    self._send(400, b'{"error": "tables must be a list"}', "application/json")
+                    return
+                nav.set_active_tables([str(t) for t in tables])
+                self._send(200, b"{}", "application/json")
             elif self.path == "/api/reload":
                 nav.load()
                 self._send(200, b"{}", "application/json")
