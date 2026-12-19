@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    env:
+      # Windows ランナーの標準出力は cp1252 なので、日本語の --help で落ちないようにする
+      PYTHONUTF8: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        # Python 3.9 は Ubuntu 26.04（ubuntu-latest）向けのビルドがないので 24.04 に固定
+        os: [windows-latest, ubuntu-24.04]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      # 依存パッケージはないので、構文・import・設定ファイルの整合だけを確かめる
+      - name: 構文チェック
+        run: python -m compileall -q lamp_navi
+
+      - name: 全モジュールの import
+        run: >-
+          python -c "import importlib, pkgutil, lamp_navi;
+          [importlib.import_module('lamp_navi.' + m.name) for m in pkgutil.iter_modules(lamp_navi.__path__)];
+          print('ok')"
+
+      - name: コマンドライン引数の解析
+        run: python -m lamp_navi --help
+
+      - name: config.example.json と DEFAULTS の一致
+        run: >-
+          python -c "import json, sys; from lamp_navi.config import DEFAULTS;
+          ex = json.load(open('config.example.json', encoding='utf-8'));
+          diff = sorted(k for k in set(ex) | set(DEFAULTS) if ex.get(k) != DEFAULTS.get(k));
+          sys.exit('config.example.json と config.DEFAULTS が違う項目: ' + ', '.join(diff) if diff else 0)"
