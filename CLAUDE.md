@@ -1,0 +1,33 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 概要
+
+beatoraja のプレーに合わせて、発狂BMS／Satellite 難易度表から練習譜面を提案するローカルツール。Python 3.9+ の標準ライブラリだけで動く（依存パッケージなし、ビルド・lint・テストの仕組みもない）。UI・ログ・コメント・コミットメッセージは日本語。
+
+## コマンド
+
+```sh
+python -m lamp_navi                 # サーバー起動 + score.db 監視 + ブラウザを開く（Windows では start.bat も同じ）
+python -m lamp_navi --menu          # 練習メニューをコンソールに出して終了（分析ロジックの動作確認に使う）
+python -m lamp_navi --no-browser    # ブラウザを開かない
+python -m lamp_navi --config path/to/config.json
+```
+
+- `config.json`（gitignore 済み）が必要。`config.example.json` からコピーする。`bmsir_player_id` が 0 だと起動時に終了する。
+- 実行には実際の beatoraja の `songdata.db` / `player/<player>/score.db` と BMS-IR への通信が必要。
+- `cache/`（gitignore 済み）に BMS-IR の応答を `table_refresh_hours`（既定 6 時間）保存する。分析を BMS-IR の最新データで確かめたいときは消す。
+
+## アーキテクチャ
+
+データの流れ：`bmsir.py`（表の譜面一覧と IR ランプ）→ `localdb.py`（曲情報と自己ベスト）→ `analysis.py`（分析と提案）→ `navigator.py`（状態の保持と監視）→ `server.py` + `static/index.html`（表示）。
+
+- **譜面の識別キー**：BMS-IR の表は **md5**、`score.db` は **sha256** で譜面を表す。`songdata.db`（なければ BMS-IR の `chart.json`）で md5→sha256 を引いて結びつける。sha256 が引けない譜面は「未所持」（`Chart.owned == False`）として提案から外す。同じ譜面が複数の表にあるので `Navigator.by_sha` は sha256 → `[Chart]`。
+- **ランプ**は `Chart.lamp = max(ir_lamp, local_lamp)`。値は beatoraja の clear 値（0=NO PLAY … 4=EASY, 5=NORMAL, 6=HARD …、`LAMP_NAMES` 参照）。`load_scores` は mode 違いの行を一番良いランプにまとめる。
+- **DB は読み取り専用**（`?mode=ro` の URI）で開き、beatoraja が書き込み中のときは `_retry` で再試行する。beatoraja のデータへ書き込む変更は入れないこと。
+- **分析**（`analysis.Profile`、表ごとに 1 つ）：ゲージ別の「境目」（クリア率 6 割未満の最初のレベル、プレー済み 5 譜面以上）と、ノーツ数・BPM の区分による苦手／得意判定。`candidates()` が枠ごとの候補を作り、`build_menu()` が `menu_size` 曲 + 初見枠 `noplay_slots` 曲に絞る。各枠の選び方の仕様は README の「しくみ」にあり、ロジックを変えたら README も合わせて直す。
+- **監視**（`Navigator.watch_forever`、デーモンスレッド）：`score.db` の mtime が変わったら `date > last_date` の行だけ読み、`_on_play` → `_feedback` でイベント（結果・一言コメント・次の 1 曲）を作る。同じ譜面で更新なしが `STUCK_AFTER`（3）回続くと `suggest_next(stuck=True)` で別の譜面に切り替える。状態は `Navigator.lock`（RLock）で守る。HTTP サーバーは別スレッドなので、状態に触るときは必ずロックを取る。
+- **HTTP**：`GET /api/state`（フロントが 3 秒おきに取得）、`POST /api/rebuild`（達成済みを除いてメニュー再生成）、`POST /api/reload`（全データ再読み込み）。`127.0.0.1` のみで待ち受ける。
+- **フロント**は単一の `static/index.html`（素の JS）。`?compact=1` で OBS 用の小さな透過表示になる（`.full` クラスの要素を隠す）。
+- 表の種類と表示ラベルは `config.TABLE_LABELS`、設定の既定値は `config.DEFAULTS`。設定項目を増やすときは `DEFAULTS`・`config.example.json`・README をそろえる。
