@@ -125,6 +125,7 @@ class Profile:
             self.levels.append(row)
         self._tag_delta(levels)
         self.frontier = {g: self._frontier(g) for g in (4, 5, 6)}
+        self.overall = None  # 苦手／得意の判定に使った範囲の EASY 以上の割合
         self.weak, self.strong, self.type_stats = self._types()
 
     def _tag_delta(self, levels):
@@ -163,6 +164,7 @@ class Profile:
         if len(pool) < 10:
             return set(), set(), []
         overall = sum(c.lamp >= 4 for c in pool) / len(pool)
+        self.overall = round(overall, 2)
         weak, strong, stats = set(), set(), []
         groups = [("ノーツ数", name, lambda c, n=name: c.note_bin == n) for _, _, name in NOTE_BINS]
         groups += [("BPM", name, lambda c, n=name: c.bpm_bin == n) for _, _, name in BPM_BINS]
@@ -195,7 +197,7 @@ class Profile:
         lab = TABLE_LABELS.get(self.table, self.table)
         fr = {GAUGE_TARGETS[g]: (f"{lab}{_fmt(v)}" if v is not None else "-") for g, v in self.frontier.items()}
         return {"table": self.table, "frontier": fr, "weak": sorted(self.weak), "strong": sorted(self.strong),
-                "type_stats": self.type_stats, "levels": self.levels}
+                "type_stats": self.type_stats, "overall": self.overall, "levels": self.levels}
 
 
 def _fmt(v):

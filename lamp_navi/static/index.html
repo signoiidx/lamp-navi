@@ -28,6 +28,11 @@
   .meta, .reason { color: var(--sub); font-size: 12px; }
   .chips span { display:inline-block; margin: 2px 6px 2px 0; padding: 2px 8px; border-radius: 999px; background:#2a3242; font-size: 13px; }
   .chips .weak { background:#4a2d2d; } .chips .strong { background:#2a4232; }
+  .tag { display:inline-block; margin-left: 4px; padding: 0 5px; border-radius: 4px; background:#2a3242; font-size: 11px; }
+  .tag.weak { background:#4a2d2d; } .tag.strong { background:#2a4232; }
+  .delta-stats { margin-top: 6px; font-size: 12px; color: var(--sub); }
+  .delta-stats span { display:inline-block; margin-right: 12px; }
+  .delta-stats .weak { color: #ff8a8a; } .delta-stats .strong { color: var(--ok); }
   .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   .empty { color: var(--sub); }
@@ -65,6 +70,14 @@ function el(tag, attrs = {}, ...children) {
   return e;
 }
 const meta = m => `${m.notes ?? "?"} notes / BPM ${m.bpm ?? "?"}` + (m.owned ? "" : "（未所持）");
+let weakTags = {}, strongTags = {};  // 表 -> 苦手／得意の集合
+// Delta System の印（COMPLEX高 など）。苦手／得意になっている印は色を変える
+function tags(m) {
+  if (compact || !m.delta_tags || !m.delta_tags.length) return null;
+  const w = weakTags[m.table] || new Set(), s = strongTags[m.table] || new Set();
+  return el("span", {}, ...m.delta_tags.map(t =>
+    el("span", { class: "tag" + (w.has(t) ? " weak" : s.has(t) ? " strong" : "") }, t)));
+}
 
 function renderFeedback(st) {
   const box = document.getElementById("feedback");
@@ -82,7 +95,7 @@ function renderFeedback(st) {
     box.append(el("div", { class: "next" },
       el("span", { class: "lbl" }, "次の1曲"),
       el("span", { class: "lv" }, n.label + " "), n.name,
-      el("div", { class: "meta" }, `${meta(n)}　${n.lamp} → ${n.target}　${n.reason}`)));
+      el("div", { class: "meta" }, `${meta(n)}　${n.lamp} → ${n.target}　${n.reason}`, tags(n))));
   }
 }
 
@@ -95,7 +108,7 @@ function renderMenu(st) {
     t.append(el("tr", { class: m.done ? "done" : "" },
       el("td", {}, el("span", { class: "cat" }, m.category)),
       el("td", {}, el("span", { class: "lv" }, m.label + " "), m.name,
-        el("div", { class: "meta" }, meta(m)), compact ? null : el("div", { class: "reason" }, m.reason)),
+        el("div", { class: "meta" }, meta(m), tags(m)), compact ? null : el("div", { class: "reason" }, m.reason)),
       el("td", {}, `${m.lamp} → ${m.target}`),
       el("td", { class: "st" }, m.done ? "✓ 達成" : (m.plays ? `${m.plays} 回` : ""))));
   }
@@ -111,8 +124,18 @@ function renderProfile(st) {
     const chips = el("div", { class: "chips" });
     for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
     for (const s of p.strong) chips.append(el("span", { class: "strong" }, "得意: " + s));
+    const ds = p.type_stats.filter(s => s.kind === "傾向");
+    let stats = null;
+    if (ds.length && p.overall != null) {
+      stats = el("div", { class: "delta-stats" }, `傾向別の EASY 以上（全体 ${Math.round(p.overall * 100)}%）：`);
+      for (const s of ds) {
+        const diff = Math.round((s.rate - p.overall) * 100);
+        const cls = p.weak.includes(s.bin) ? "weak" : p.strong.includes(s.bin) ? "strong" : "";
+        stats.append(el("span", { class: cls }, `${s.bin} ${Math.round(s.rate * 100)}%（${diff >= 0 ? "+" : ""}${diff}、${s.n}譜面）`));
+      }
+    }
     box.append(el("div", { style: "margin-bottom:10px" },
-      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips));
+      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips, stats));
   }
   const d = st.delta;
   if (d && d.loaded && d.table_charts)
@@ -132,6 +155,8 @@ function renderDelta(st) {
 async function refresh() {
   try {
     const st = await (await fetch("/api/state")).json();
+    weakTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.weak)]));
+    strongTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.strong)]));
     renderFeedback(st); renderMenu(st); if (!compact) { renderProfile(st); renderDelta(st); }
   } catch (e) { /* サーバー停止中 */ }
 }
