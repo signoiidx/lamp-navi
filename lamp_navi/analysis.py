@@ -14,6 +14,12 @@ SLIGHT_GAP = 0.08     # 画面で「やや苦手／やや得意」と出す差�
 TYPE_MIN_CHARTS = 6   # 苦手／得意を判定する区分の最低譜面数
 DELTA_HIGH = 0.75     # 同じレベルの中でこの割合より上の値を「その傾向が強い」とする
 DELTA_MIN_CHARTS = 8  # 同じレベルで傾向値のある譜面がこれより少なければ判定しない
+STUCK_FAILS = 10      # クリアできなかったプレーがこの回数以上の未クリア譜面は、何度やっても取れない譜面として後回し
+STUCK_PENALTY = 15    # その譜面の点数から引く値
+BP_BONUS = 10         # 同じレベル・同じランプで BP が一番少ない譜面に足す値（一番多い譜面からは引く）
+BP_GOOD = 0.25        # BP の少ないほうからこの割合までを「惜しい」として理由に出す
+BP_MIN_CHARTS = 4     # 同じレベル・同じランプで BP のある譜面がこれより少なければ比べない
+NO_BP = 2147483647    # beatoraja が BP なしに入れる値
 
 
 DELTA_LABELS = {"COMPLEX": "配置が複雑", "POWER": "地力・縦連", "RHYTHM": "リズムが難しい",
@@ -51,19 +57,31 @@ def _lv(level):
 
 class Chart:
     __slots__ = ("md5", "sha256", "table", "level", "lv", "title", "subtitle", "notes", "min_bpm", "max_bpm",
-                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "date", "delta", "delta_tags")
+                 "ir_lamp", "local_lamp", "ex", "minbp", "playcount", "clearcount", "date", "delta", "delta_tags")
 
     def __init__(self, table, md5, level, ir_lamp):
         self.table, self.md5, self.level, self.ir_lamp = table, md5, level, ir_lamp
         self.lv = _lv(level)
         self.sha256 = self.title = self.subtitle = self.notes = self.min_bpm = self.max_bpm = None
-        self.local_lamp = self.ex = self.minbp = self.playcount = self.date = None
+        self.local_lamp = self.ex = self.minbp = self.playcount = self.clearcount = self.date = None
         self.delta = None       # Delta System の傾向値 {指標: 値}（CSV がなければ None）
         self.delta_tags = ()    # 同じ表・同じレベルの中で強い傾向（例: "SCRATCH高"）。Profile が付ける
 
     @property
     def lamp(self):
         return max(self.ir_lamp or 0, self.local_lamp or 0)
+
+    @property
+    def fails(self):
+        """クリアできなかったプレーの回数（score.db の playcount - clearcount、mode 違いの合計）。"""
+        return max(0, (self.playcount or 0) - (self.clearcount or 0))
+
+    @property
+    def bp_rate(self):
+        """ノーツ数あたりの BP（score.db の minbp。途中で落ちたプレーは残りのノーツも BP に入る）。"""
+        if self.minbp is None or self.minbp >= NO_BP or not self.notes:
+            return None
+        return self.minbp / self.notes
 
     @property
     def owned(self):
@@ -118,7 +136,7 @@ class Chart:
             "md5": self.md5, "table": self.table, "label": self.label, "name": self.name,
             "notes": self.notes, "bpm": self.bpm_text, "soflan": self.soflan, "owned": self.owned,
             "lamp": lamp_name(self.lamp), "lamp_value": self.lamp,
-            "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount,
+            "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount, "fails": self.fails,
             "delta": self.delta, "delta_tags": list(self.delta_tags), "tags": self.tags,
         }
 
@@ -140,6 +158,7 @@ class Profile:
             row["notes_median"] = median([c.notes for c in cs if c.notes] or [0])
             self.levels.append(row)
         self._tag_delta(levels)
+        self.bp_rank = self._rank_bp()
         self.frontier = {g: self._frontier(g) for g in (4, 5, 6)}
         self.overall = None  # 苦手／得意の判定に使った範囲の EASY 以上の割合
         self.pool_range = None  # 判定に使ったレベルの範囲 (下, 上) とプレー済み譜面数
@@ -161,6 +180,30 @@ class Profile:
                         tags[id(c)].append(f"{m}高")
             for c in cs:
                 c.delta_tags = tuple(tags[id(c)])
+
+    def _rank_bp(self):
+        """同じレベル・同じランプの譜面の中での BP の少なさ。id(chart) -> (ランプ, 0〜1、0 が一番少ない)。
+
+        minbp は score.db のものなので、ランプも score.db のもの（local_lamp）と同じ譜面だけで比べる。
+        """
+        groups = {}
+        for c in self.charts:
+            if c.lamp >= 1 and c.local_lamp == c.lamp and c.bp_rate is not None:
+                groups.setdefault((c.lv, c.lamp), []).append(c)
+        rank = {}
+        for (_, lamp), cs in groups.items():
+            if len(cs) < BP_MIN_CHARTS:
+                continue
+            rates = sorted(c.bp_rate for c in cs)
+            for c in cs:
+                below = sum(1 for r in rates if r < c.bp_rate)
+                rank[id(c)] = (lamp, below / (len(cs) - 1))
+        return rank
+
+    def bp_pct(self, c):
+        """c の BP の少なさ（0 が一番少ない）。比べられないとき、ランプがその後変わったときは None。"""
+        r = self.bp_rank.get(id(c))
+        return r[1] if r and r[0] == c.lamp else None
 
     def _frontier(self, gauge, threshold=0.6, min_played=5):
         """そのゲージでのクリア率が threshold を下回る最初のレベル。"""
@@ -251,6 +294,24 @@ def _fmt(v):
 LAMP_BONUS = {3: 30, 2: 25, 1: 15, 0: 10}  # NO PLAY も未クリアの譜面に混ざるように少し足す
 
 
+def _adjust(profile, c):
+    """初見以外の枠の点数の足し引きと、理由に足す言葉。
+
+    - 同じレベル・同じランプの中で BP が少ない譜面（あと少しで取れそうな譜面）を先に
+    - クリアできなかったプレーが STUCK_FAILS 回以上の未クリア譜面（何度やっても取れない譜面）を後に
+    """
+    adj, notes = 0.0, []
+    pct = profile.bp_pct(c)
+    if pct is not None:
+        adj += BP_BONUS * (1 - 2 * pct)
+        if pct <= BP_GOOD:
+            notes.append(f"惜しい: BP {c.minbp}")
+    if c.lamp < 4 and c.fails >= STUCK_FAILS:
+        adj -= STUCK_PENALTY
+        notes.append(f"これまで {c.fails} 回クリアならず、後回し")
+    return adj, "".join(f"（{n}）" for n in notes)
+
+
 def candidates(profile):
     """(chart, target_lamp, category, score, reason) のリスト。"""
     out = []
@@ -263,6 +324,7 @@ def candidates(profile):
         weak = profile.is_weak(c)
         tags = [type_label(t) for t in c.tags if t in profile.weak]
         good = [type_label(t) for t in c.tags if t in profile.strong]
+        adj, extra = _adjust(profile, c)
         if fe is not None and c.lamp == 0 and fe - 2 <= c.lv <= fe + 3:
             # 未プレイ：境目に近いほど、ノーツが少ないほど、得意タイプほど先に
             s = 40 - 6 * abs(c.lv - fe) - notes_pen + (8 if profile.is_strong(c) else 0) - (8 if weak else 0)
@@ -272,22 +334,22 @@ def candidates(profile):
             out.append((c, 4, "初見", s, why))
         # 未プレイ（NO PLAY）の譜面も、範囲に入れば初見以外の枠の候補にする（メニューには1回だけ入る）
         if fe is not None and c.lamp < 4 and fe - 3 <= c.lv <= fe - 1:
-            s = 50 + LAMP_BONUS.get(c.lamp, 0) + 5 * (c.lv - fe) - notes_pen
+            s = 50 + LAMP_BONUS.get(c.lamp, 0) + 5 * (c.lv - fe) - notes_pen + adj
             cat = "苦手克服" if weak else "地力"
-            why = f"{lamp_name(c.lamp)} → EASY。地力の範囲内" + (f"（苦手: {'・'.join(tags)}）" if tags else "")
+            why = f"{lamp_name(c.lamp)} → EASY。地力の範囲内" + (f"（苦手: {'・'.join(tags)}）" if tags else "") + extra
             out.append((c, 4, cat, s, why))
         elif fe is not None and c.lamp < 4 and fe <= c.lv <= fe + 1 and not weak:
-            s = 20 + LAMP_BONUS.get(c.lamp, 0) + (10 if profile.is_strong(c) else 0) - notes_pen * 1.5
-            why = f"{lamp_name(c.lamp)} → EASY。少し上の挑戦枠" + (f"（得意: {'・'.join(good)}）" if good else "")
+            s = 20 + LAMP_BONUS.get(c.lamp, 0) + (10 if profile.is_strong(c) else 0) - notes_pen * 1.5 + adj
+            why = f"{lamp_name(c.lamp)} → EASY。少し上の挑戦枠" + (f"（得意: {'・'.join(good)}）" if good else "") + extra
             out.append((c, 4, "挑戦", s, why))
         elif fn is not None and c.lamp == 4 and fn - 3 <= c.lv <= fn:
-            s = 40 + 5 * (c.lv - fn) - notes_pen + (10 if weak else 0)
+            s = 40 + 5 * (c.lv - fn) - notes_pen + (10 if weak else 0) + adj
             cat = "苦手克服" if weak else "ゲージ上げ"
-            why = "EASY → NORMAL。ノマゲ完走で体力をつける" + (f"（苦手: {'・'.join(tags)}）" if tags else "")
+            why = "EASY → NORMAL。ノマゲ完走で体力をつける" + (f"（苦手: {'・'.join(tags)}）" if tags else "") + extra
             out.append((c, 5, cat, s, why))
         elif fh is not None and c.lamp == 5 and fh - 3 <= c.lv <= fh:
-            s = 30 + 5 * (c.lv - fh) - notes_pen
-            out.append((c, 6, "ウォームアップ", s, "NORMAL → HARD。アップ兼ハード埋め"))
+            s = 30 + 5 * (c.lv - fh) - notes_pen + adj
+            out.append((c, 6, "ウォームアップ", s, "NORMAL → HARD。アップ兼ハード埋め" + extra))
     return out
 
 
