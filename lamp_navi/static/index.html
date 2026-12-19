@@ -30,9 +30,23 @@
   .chips .weak { background:#4a2d2d; } .chips .strong { background:#2a4232; }
   .tag { display:inline-block; margin-left: 4px; padding: 0 5px; border-radius: 4px; background:#2a3242; font-size: 11px; }
   .tag.weak { background:#4a2d2d; } .tag.strong { background:#2a4232; }
-  .delta-stats { margin-top: 6px; font-size: 12px; color: var(--sub); }
-  .delta-stats span { display:inline-block; margin-right: 12px; }
-  .delta-stats .weak { color: #ff8a8a; } .delta-stats .strong { color: var(--ok); }
+  .prof { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .prof:last-of-type { border-bottom: none; }
+  .verdict { margin-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: baseline; }
+  .verdict .k { font-size: 13px; font-weight: 700; } .verdict .k.weak { color:#ff8a8a; } .verdict .k.strong { color:var(--ok); }
+  .verdict .chips span { cursor: default; }
+  .verdict .ex { color: var(--sub); font-size: 12px; margin: 0 0 4px 2px; }
+  .how { margin-top: 6px; }
+  details.types { margin-top: 8px; } details.types summary { cursor: pointer; color: var(--sub); font-size: 13px; }
+  .types table { width: auto; font-size: 13px; margin-top: 6px; } .types td { padding: 4px 6px; vertical-align: middle; }
+  .types .kind td { color: var(--sub); font-size: 12px; padding-top: 10px; border-bottom: none; }
+  .types .num { text-align: right; white-space: nowrap; color: var(--sub); }
+  .types tr.weak .lbl, .types tr.weak .j { color:#ff8a8a; } .types tr.strong .lbl, .types tr.strong .j { color:var(--ok); }
+  .types tr.slight_weak .j { color:#d9a0a0; } .types tr.slight_strong .j { color:#a6d9b0; }
+  .bar { position: relative; width: 160px; height: 8px; background: #2a3242; border-radius: 4px; }
+  .bar i { display:block; height: 100%; border-radius: 4px; background: #5a7da8; }
+  tr.weak .bar i { background: #c45c5c; } tr.strong .bar i { background: #4f9e62; }
+  .bar b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); }
   .row { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   button { background:#2a3242; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   .empty { color: var(--sub); }
@@ -73,12 +87,18 @@ function el(tag, attrs = {}, ...children) {
 }
 const meta = m => `${m.notes ?? "?"} notes / BPM ${m.bpm ?? "?"}` + (m.owned ? "" : "（未所持）");
 let weakTags = {}, strongTags = {};  // 表 -> 苦手／得意の集合
-// Delta System の印（COMPLEX高 など）。苦手／得意になっている印は色を変える
+let typeLabels = {};  // "2500〜" -> "ノーツ2500以上"、"SCRATCH高" -> "皿が多い" など
+const typeLabel = t => typeLabels[t] || t;
+// 譜面の印：Delta System の傾向（皿が多い など）はいつも、ノーツ数・BPM の区分は苦手／得意のときだけ出す
 function tags(m) {
-  if (compact || !m.delta_tags || !m.delta_tags.length) return null;
+  if (compact) return null;
   const w = weakTags[m.table] || new Set(), s = strongTags[m.table] || new Set();
-  return el("span", {}, ...m.delta_tags.map(t =>
-    el("span", { class: "tag" + (w.has(t) ? " weak" : s.has(t) ? " strong" : "") }, t)));
+  const delta = new Set(m.delta_tags || []);
+  const shown = (m.tags || [...delta]).filter(t => delta.has(t) || w.has(t) || s.has(t));
+  if (!shown.length) return null;
+  return el("span", {}, ...shown.map(t =>
+    el("span", { class: "tag" + (w.has(t) ? " weak" : s.has(t) ? " strong" : ""),
+                 title: (w.has(t) ? "苦手: " : s.has(t) ? "得意: " : "") + t }, typeLabel(t))));
 }
 
 function renderFeedback(st) {
@@ -139,28 +159,71 @@ async function setTables() {
   refresh();
 }
 
+const pct = v => Math.round(v * 100);
+const signed = v => (v >= 0 ? "+" : "") + v;
+const JUDGE = { weak: "苦手", strong: "得意", slight_weak: "やや苦手", slight_strong: "やや得意" };
+const openTypes = new Set();  // 「区分ごとのクリア率」を開いている表（3 秒ごとの描き直しで閉じないように）
+
 function renderProfile(st) {
   const box = document.getElementById("profile");
   box.replaceChildren();
   if (!st.profiles.length) box.append(el("div", { class: "empty" }, "対象の表を 1 つ以上選んでください"));
   for (const p of st.profiles) {
-    const name = p.name || p.table;
     const f = p.frontier;
-    const chips = el("div", { class: "chips" });
-    for (const w of p.weak) chips.append(el("span", { class: "weak" }, "苦手: " + w));
-    for (const s of p.strong) chips.append(el("span", { class: "strong" }, "得意: " + s));
-    const ds = p.type_stats.filter(s => s.kind === "傾向");
-    let stats = null;
-    if (ds.length && p.overall != null) {
-      stats = el("div", { class: "delta-stats" }, `傾向別の EASY 以上（全体 ${Math.round(p.overall * 100)}%）：`);
-      for (const s of ds) {
-        const diff = Math.round((s.rate - p.overall) * 100);
-        const cls = p.weak.includes(s.bin) ? "weak" : p.strong.includes(s.bin) ? "strong" : "";
-        stats.append(el("span", { class: cls }, `${s.bin} ${Math.round(s.rate * 100)}%（${diff >= 0 ? "+" : ""}${diff}、${s.n}譜面）`));
+    const wrap = el("div", { class: "prof" },
+      el("b", {}, p.name || p.table), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`);
+    if (p.overall == null || !p.range) {
+      wrap.append(el("div", { class: "meta how" }, "境目付近のプレー済み譜面が少ないので、苦手・得意はまだ判定できません。"));
+      box.append(wrap);
+      continue;
+    }
+    const stats = p.type_stats;
+    // 苦手／得意の結論：区分名をことばにして、クリア率の差と譜面の例を添える
+    const verdict = el("div", { class: "verdict" });
+    for (const [judge, title] of [["weak", "苦手"], ["strong", "得意"]]) {
+      const rows = stats.filter(s => s.judge === judge).sort((a, b) => judge === "weak" ? a.rate - b.rate : b.rate - a.rate);
+      const cell = el("div", {});
+      if (!rows.length) cell.append(el("span", { class: "meta" }, "目立つ区分はありません"));
+      for (const s of rows) {
+        cell.append(el("span", { class: "chips" }, el("span", { class: judge, title: s.bin },
+          `${s.label}　${pct(s.rate)}%（${signed(pct(s.rate - p.overall))}）`)));
+      }
+      for (const s of rows) {
+        if (!s.examples.length) continue;
+        cell.append(el("div", { class: "ex" }, `${s.label}の${judge === "weak" ? "取れていない" : "取れている"}譜面：`
+          + s.examples.map(e => `${e.label} ${e.name}（${e.lamp}）`).join("、")));
+      }
+      verdict.append(el("span", { class: "k " + judge }, title), cell);
+    }
+    wrap.append(verdict, el("div", { class: "meta how" },
+      `${p.range.from}〜${p.range.to} のプレー済み ${p.range.n} 譜面（EASY 以上 ${pct(p.overall)}%）を区分ごとに比べて、`
+      + `EASY 以上の割合が全体より ${p.gap} ポイント以上低い区分を苦手、高い区分を得意にしています（${p.min_charts} 譜面以上の区分だけ）。`));
+
+    // 区分ごとのクリア率（棒の白い線が全体の割合）
+    const det = el("details", { class: "types" });
+    det.open = openTypes.has(p.table);
+    det.addEventListener("toggle", () => det.open ? openTypes.add(p.table) : openTypes.delete(p.table));
+    det.append(el("summary", {}, "区分ごとの EASY 以上の割合を見る"));
+    const t = el("table", {});
+    const KINDS = [["ノーツ数", "ノーツ数"], ["BPM", "BPM（ソフランは除く）"], ["傾向", "譜面の傾向（Delta System、同じレベルの上位 25%）"]];
+    for (const [kind, head] of KINDS) {
+      const rows = stats.filter(s => s.kind === kind);
+      if (!rows.length) continue;
+      t.append(el("tr", { class: "kind" }, el("td", { colspan: "5" }, head)));
+      for (const s of rows) {
+        const bar = el("div", { class: "bar" }, el("i", { style: `width:${pct(s.rate)}%` }), el("b", { style: `left:${pct(p.overall)}%` }));
+        t.append(el("tr", { class: s.judge || "" },
+          el("td", { class: "lbl", title: s.bin }, s.label), el("td", {}, bar),
+          el("td", { class: "num" }, `${pct(s.rate)}%（${signed(pct(s.rate - p.overall))}）`),
+          el("td", { class: "num" }, `${s.n} 譜面`),
+          el("td", { class: "j" }, s.n < p.min_charts ? "譜面が少ない" : (JUDGE[s.judge] || ""))));
       }
     }
-    box.append(el("div", { style: "margin-bottom:10px" },
-      el("b", {}, name), `　クリア率6割を切るレベル … EASY ${f.EASY} / NORMAL ${f.NORMAL} / HARD ${f.HARD}`, chips, stats));
+    if (!stats.some(s => s.kind === "傾向") && st.delta && !st.delta.loaded)
+      t.append(el("tr", { class: "kind" }, el("td", { colspan: "5" }, "譜面の傾向：Delta System の CSV を置くと、皿・ロングノート・リズムなども比べられます")));
+    det.append(t);
+    wrap.append(det);
+    box.append(wrap);
   }
   const d = st.delta;
   if (d && d.loaded && d.table_charts)
@@ -182,6 +245,7 @@ async function refresh() {
     const st = await (await fetch("/api/state")).json();
     weakTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.weak)]));
     strongTags = Object.fromEntries(st.profiles.map(p => [p.table, new Set(p.strong)]));
+    typeLabels = Object.assign({}, ...st.profiles.map(p => p.type_labels || {}));
     renderFeedback(st); renderMenu(st); if (!compact) { renderTables(st); renderProfile(st); renderDelta(st); }
   } catch (e) { /* サーバー停止中 */ }
 }

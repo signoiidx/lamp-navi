@@ -9,8 +9,24 @@ GAUGE_TARGETS = {4: "EASY", 5: "NORMAL", 6: "HARD"}
 
 NOTE_BINS = [(0, 1800, "〜1800"), (1800, 2200, "1800〜2200"), (2200, 2500, "2200〜2500"), (2500, 99999, "2500〜")]
 BPM_BINS = [(0, 150, "BPM150未満"), (150, 180, "BPM150〜180"), (180, 210, "BPM180〜210"), (210, 9999, "BPM210以上")]
+TYPE_GAP = 0.15       # 全体よりこれだけクリア率が低い／高い区分を苦手／得意とする
+SLIGHT_GAP = 0.08     # 画面で「やや苦手／やや得意」と出す差（判定には使わない）
+TYPE_MIN_CHARTS = 6   # 苦手／得意を判定する区分の最低譜面数
 DELTA_HIGH = 0.75     # 同じレベルの中でこの割合より上の値を「その傾向が強い」とする
 DELTA_MIN_CHARTS = 8  # 同じレベルで傾向値のある譜面がこれより少なければ判定しない
+
+
+DELTA_LABELS = {"COMPLEX": "配置が複雑", "POWER": "地力・縦連", "RHYTHM": "リズムが難しい",
+                "SCRATCH": "皿が多い", "HOLDING": "ロングノートが多い", "GIMMICK": "ソフラン・停止・地雷"}
+TYPE_LABELS = {"〜1800": "ノーツ1800未満", "1800〜2200": "ノーツ1800〜2200", "2200〜2500": "ノーツ2200〜2500",
+               "2500〜": "ノーツ2500以上"}
+TYPE_LABELS.update({name: name for _, _, name in BPM_BINS})
+TYPE_LABELS.update({f"{m}高": v for m, v in DELTA_LABELS.items()})
+
+
+def type_label(tag):
+    """苦手／得意の区分（"2500〜"、"SCRATCH高" など）を画面に出す言葉にする。"""
+    return TYPE_LABELS.get(tag, tag)
 
 
 def lamp_name(v):
@@ -103,7 +119,7 @@ class Chart:
             "notes": self.notes, "bpm": self.bpm_text, "soflan": self.soflan, "owned": self.owned,
             "lamp": lamp_name(self.lamp), "lamp_value": self.lamp,
             "ex": self.ex, "minbp": self.minbp, "playcount": self.playcount,
-            "delta": self.delta, "delta_tags": list(self.delta_tags),
+            "delta": self.delta, "delta_tags": list(self.delta_tags), "tags": self.tags,
         }
 
 
@@ -126,6 +142,8 @@ class Profile:
         self._tag_delta(levels)
         self.frontier = {g: self._frontier(g) for g in (4, 5, 6)}
         self.overall = None  # 苦手／得意の判定に使った範囲の EASY 以上の割合
+        self.pool_range = None  # 判定に使ったレベルの範囲 (下, 上) とプレー済み譜面数
+        self.pool_n = 0
         self.weak, self.strong, self.type_stats = self._types()
 
     def _tag_delta(self, levels):
@@ -165,6 +183,7 @@ class Profile:
             return set(), set(), []
         overall = sum(c.lamp >= 4 for c in pool) / len(pool)
         self.overall = round(overall, 2)
+        self.pool_range, self.pool_n = (f - 2, f + 1), len(pool)
         weak, strong, stats = set(), set(), []
         groups = [("ノーツ数", name, lambda c, n=name: c.note_bin == n) for _, _, name in NOTE_BINS]
         groups += [("BPM", name, lambda c, n=name: c.bpm_bin == n) for _, _, name in BPM_BINS]
@@ -174,11 +193,27 @@ class Profile:
             if not cs:
                 continue
             rate = sum(c.lamp >= 4 for c in cs) / len(cs)
-            stats.append({"kind": kind, "bin": name, "n": len(cs), "rate": round(rate, 2)})
-            if len(cs) >= 6 and rate <= overall - 0.15:
+            gap = rate - overall
+            judge = None
+            if len(cs) >= TYPE_MIN_CHARTS:
+                judge = ("weak" if gap <= -TYPE_GAP else "strong" if gap >= TYPE_GAP else
+                         "slight_weak" if gap <= -SLIGHT_GAP else "slight_strong" if gap >= SLIGHT_GAP else None)
+            if judge == "weak":
                 weak.add(name)
-            elif len(cs) >= 6 and rate >= overall + 0.15:
+            elif judge == "strong":
                 strong.add(name)
+            row = {"kind": kind, "bin": name, "label": type_label(name), "n": len(cs), "rate": round(rate, 2),
+                   "judge": judge, "examples": []}
+            if judge in ("weak", "slight_weak"):
+                # 苦手の例：取れていない譜面を、低いレベルから
+                ex = sorted((c for c in cs if c.lamp < 4), key=lambda c: (c.lv, -c.lamp))
+            elif judge in ("strong", "slight_strong"):
+                # 得意の例：取れている譜面を、高いレベルから
+                ex = sorted((c for c in cs if c.lamp >= 4), key=lambda c: (-c.lv, -c.lamp))
+            else:
+                ex = []
+            row["examples"] = [{"label": c.label, "name": c.name, "lamp": lamp_name(c.lamp)} for c in ex[:3]]
+            stats.append(row)
         return weak, strong, stats
 
     def is_weak(self, c):
@@ -196,9 +231,15 @@ class Profile:
     def summary(self):
         lab = TABLE_LABELS.get(self.table, self.table)
         fr = {GAUGE_TARGETS[g]: (f"{lab}{_fmt(v)}" if v is not None else "-") for g, v in self.frontier.items()}
+        rng = None
+        if self.pool_range:
+            lo, hi = (max(v, min(r["lv"] for r in self.levels)) for v in self.pool_range)
+            rng = {"from": f"{lab}{_fmt(lo)}", "to": f"{lab}{_fmt(hi)}", "n": self.pool_n}
         return {"table": self.table, "name": TABLE_NAMES.get(self.table, self.table), "frontier": fr,
                 "weak": sorted(self.weak), "strong": sorted(self.strong),
-                "type_stats": self.type_stats, "overall": self.overall, "levels": self.levels}
+                "type_stats": self.type_stats, "overall": self.overall, "range": rng,
+                "type_labels": {t: type_label(t) for t in TYPE_LABELS},
+                "gap": round(TYPE_GAP * 100), "min_charts": TYPE_MIN_CHARTS, "levels": self.levels}
 
 
 def _fmt(v):
@@ -220,12 +261,13 @@ def candidates(profile):
         med = profile.level_median_notes(c.lv) or (c.notes or 0)
         notes_pen = ((c.notes or med) - med) / 50.0
         weak = profile.is_weak(c)
-        tags = [t for t in c.tags if t in profile.weak]
+        tags = [type_label(t) for t in c.tags if t in profile.weak]
+        good = [type_label(t) for t in c.tags if t in profile.strong]
         if fe is not None and c.lamp == 0 and fe - 2 <= c.lv <= fe + 3:
             # 未プレイ：境目に近いほど、ノーツが少ないほど、得意タイプほど先に
             s = 40 - 6 * abs(c.lv - fe) - notes_pen + (8 if profile.is_strong(c) else 0) - (8 if weak else 0)
             where = "地力の範囲" if c.lv < fe else ("境目のレベル" if c.lv == fe else "少し上のレベル")
-            why = f"未プレイ。{where}の初見" + ("（得意タイプ）" if profile.is_strong(c) else "") + \
+            why = f"未プレイ。{where}の初見" + (f"（得意: {'・'.join(good)}）" if good else "") + \
                   (f"（苦手: {'・'.join(tags)}）" if tags else "")
             out.append((c, 4, "初見", s, why))
         # 未プレイ（NO PLAY）の譜面も、範囲に入れば初見以外の枠の候補にする（メニューには1回だけ入る）
@@ -236,7 +278,7 @@ def candidates(profile):
             out.append((c, 4, cat, s, why))
         elif fe is not None and c.lamp < 4 and fe <= c.lv <= fe + 1 and not weak:
             s = 20 + LAMP_BONUS.get(c.lamp, 0) + (10 if profile.is_strong(c) else 0) - notes_pen * 1.5
-            why = f"{lamp_name(c.lamp)} → EASY。少し上の挑戦枠" + ("（得意タイプ）" if profile.is_strong(c) else "")
+            why = f"{lamp_name(c.lamp)} → EASY。少し上の挑戦枠" + (f"（得意: {'・'.join(good)}）" if good else "")
             out.append((c, 4, "挑戦", s, why))
         elif fn is not None and c.lamp == 4 and fn - 3 <= c.lv <= fn:
             s = 40 + 5 * (c.lv - fn) - notes_pen + (10 if weak else 0)

@@ -26,7 +26,9 @@ def main():
     if args.menu:
         for p in nav.profiles:
             s = p.summary()
-            print(f"[{s['name']}] 境目 {s['frontier']}  苦手 {s['weak']}  得意 {s['strong']}")
+            lab = s["type_labels"]
+            print(f"[{s['name']}] 境目 {s['frontier']}  苦手 {[lab.get(t, t) for t in s['weak']]}"
+                  f"  得意 {[lab.get(t, t) for t in s['strong']]}")
         for m in nav.menu:
             print(f"  {m['category']:<6} {m['label']:<5} {m['name']}  ({m['notes']}notes / {m['bpm']})"
                   f"  {m['lamp']} → {m['target']}  {m['reason']}")
